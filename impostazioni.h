@@ -57,6 +57,10 @@ struct Valori {
     bool dockSchermi = true;      // il dock segue il mouse sul bordo in basso degli altri schermi (spento: resta sul principale)
     bool dockGiochi = true;       // pulsante Giochi nel dock accanto a quello delle app
     bool dockAnteprime = true;    // anteprime delle finestre col mouse fermo su un'icona del dock (issue #24)
+    bool uiVetroComposto = true;      // vetro del dock composto dal compositor (spento: acrilico classico di Windows)
+    bool uiPannelliDock = true;       // centro di controllo e launcher dal vetro del dock (spento: finestre separate)
+    bool uiImpostazioniCentro = true; // impostazioni integrate nel centro di controllo (spento: finestra separata)
+    bool uiLineeFinestre = true;      // lineette per finestre aperte (spento: singolo pallino classico)
     bool dockAI = false;          // icona Monitor AI nel dock
     bool aiNascondiCLI = false;   // nasconde dal dock i terminali con chat AI e li minimizza in AI Monitor
     bool dockLogi = false;        // widget Logitech G HUB nel dock
@@ -69,6 +73,12 @@ struct Valori {
     bool affianca = true;         // affiancamento di FluidWin al posto dello Snap di Windows (affianca.h)
     int lingua = 0;               // lingua dell'interfaccia (testi::Lingua, 0..N_LINGUE-1)
     std::wstring cursore;         // pacchetto di cursori di FluidWin in uso ("" = quelli di Windows; vedi cursori.h)
+
+    bool uiNuova() const { return uiVetroComposto && uiPannelliDock && uiImpostazioniCentro && uiLineeFinestre; }
+    bool uiClassica() const { return !uiVetroComposto && !uiPannelliDock && !uiImpostazioniCentro && !uiLineeFinestre; }
+    void impostaStileUI(bool nuova) {
+        uiVetroComposto = uiPannelliDock = uiImpostazioniCentro = uiLineeFinestre = nuova;
+    }
 };
 constexpr DWORD COLORE_SCELTO = 0x01000000;   // segno di "colore scelto" (senza: automatico)
 
@@ -167,6 +177,10 @@ inline void carica() {
     v.dockSchermi = leggiDword(L"DockAltriSchermi", 1);
     v.dockGiochi = leggiDword(L"DockGiochi", 1);
     v.dockAnteprime = leggiDword(L"DockAnteprime", 1);
+    v.uiVetroComposto = leggiDword(L"UIVetroComposto", 1) != 0;
+    v.uiPannelliDock = leggiDword(L"UIPannelliDock", 1) != 0;
+    v.uiImpostazioniCentro = leggiDword(L"UIImpostazioniCentro", 1) != 0;
+    v.uiLineeFinestre = leggiDword(L"UILineeFinestre", 1) != 0;
     v.dockAI = leggiDword(L"DockAI", 0);
     v.aiNascondiCLI = leggiDword(L"AINascondiCLI", 0) != 0;
     v.dockLogi = leggiDword(L"DockLogi", 0);
@@ -198,7 +212,7 @@ inline void salva() {
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"UIVetroComposto", v.uiVetroComposto); scriviDword(L"UIPannelliDock", v.uiPannelliDock); scriviDword(L"UIImpostazioniCentro", v.uiImpostazioniCentro); scriviDword(L"UILineeFinestre", v.uiLineeFinestre); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -261,14 +275,25 @@ public:
         v.W = r.right; v.H = r.bottom;
         SetWindowPos(v.fin,nullptr,0,0,v.W,v.H,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOREDRAW);
     }
+    bool uiPersonalizzaAperto = false;
+    void riapriInFinestra(bool personalizza) {
+        sezione = S_DOCK;
+        uiPersonalizzaAperto = personalizza;
+        apri(nullptr, false);
+        kSez = 1;
+        disegna();
+    }
     void staccaDalDock() {
         if (!ospite) return;
         if (GetCapture() == ospite) ReleaseCapture();
         nascondi();
         ++v.giroRt;
         v.W = v.H = 0;
+        if (v.pen) { v.pen->Release(); v.pen = nullptr; }
+        if (v.rt) { v.rt->Release(); v.rt = nullptr; }
         SetParent(v.fin, nullptr);
         SetWindowLongPtrW(v.fin, GWL_STYLE, WS_POPUP);
+        SetWindowPos(v.fin, nullptr, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
         ospite = nullptr;
     }
     void apri(const RECT* da = nullptr, bool dalMouse = false, HWND padre = nullptr, LONG larghezzaEspansa = 0) {
@@ -345,6 +370,13 @@ public:
         DragAcceptFiles(v.fin, TRUE);
         rileggiPacchetti();
         anim.clear();
+        {
+            const Valori& val = valori();
+            uiAnim[0] = val.uiVetroComposto ? 1.0 : 0.0;
+            uiAnim[1] = val.uiPannelliDock ? 1.0 : 0.0;
+            uiAnim[2] = val.uiImpostazioniCentro ? 1.0 : 0.0;
+            uiAnim[3] = val.uiLineeFinestre ? 1.0 : 0.0;
+        }
         widgetAperto.clear();
         sliderWPlugDrag = -1;
         aperta = true; dentro = false; sopra = -1; t0 = vetro::ms(); k = 0; kSez = 1;
@@ -431,6 +463,14 @@ public:
                         const double obj = stato(voci[i]) ? 1.0 : 0.0;
                         if (i < anim.size() && std::abs(anim[i] - obj) > 0.01) { anim[i] += (obj - anim[i]) * 0.3; ancora = true; }
                         else if (i < anim.size()) anim[i] = obj;
+                    }
+                    {
+                        const bool uiFlags[4] = {valori().uiVetroComposto, valori().uiPannelliDock, valori().uiImpostazioniCentro, valori().uiLineeFinestre};
+                        for (int i = 0; i < 4; i++) {
+                            const double obj = uiFlags[i] ? 1.0 : 0.0;
+                            if (std::abs(uiAnim[i] - obj) > 0.01) { uiAnim[i] += (obj - uiAnim[i]) * 0.3; ancora = true; }
+                            else uiAnim[i] = obj;
+                        }
                     }
                     disegna();
                     if (!ancora) vetro::fermaBattito(v.fin, 1);
@@ -644,6 +684,8 @@ private:
     ULONGLONG t0 = 0, tSez = 0, copiataAlle = 0;
     double k = 0, kSez = 1;
     std::vector<double> anim;
+    double uiAnim[4] = {1, 1, 1, 1};
+    static constexpr int Z_UI_NUOVA = 140, Z_UI_CLASSICA = 141, Z_UI_PERSONALIZZA = 142, Z_UI_TOGGLE = 143;
     // zone: 0..n-1 le voci, 100+i la lingua, 200 chiudi, 300+i le sezioni, 400 diagnostica, 500+i i cursori
     struct Zona { D2D1_RECT_F r; int id; };
     std::vector<Zona> zone;
@@ -1131,7 +1173,26 @@ private:
             return;
         }
         if (id >= 300 && id < 300 + SEZIONI) { vaiASezione(id - 300); return; }
-        if (id == 120 || id == 121) valori().riduzione = id - 120;   // stile della riduzione a icona (1.3.0)
+        if (id == Z_UI_PERSONALIZZA) {
+            uiPersonalizzaAperto = !uiPersonalizzaAperto;
+            vetro::battito(v.fin, 1);
+            const float scorriPrima = scorriSez;
+            disegna();
+            if (scorriSez != scorriPrima) disegna();
+            return;
+        }
+        if (id == Z_UI_NUOVA || id == Z_UI_CLASSICA) {
+            const bool nuova = (id == Z_UI_NUOVA);
+            if ((nuova && valori().uiNuova()) || (!nuova && valori().uiClassica())) return;
+            valori().impostaStileUI(nuova);
+        } else if (id >= Z_UI_TOGGLE && id < Z_UI_TOGGLE + 4) {
+            bool Valori::* const campi[4] = {
+                &Valori::uiVetroComposto, &Valori::uiPannelliDock,
+                &Valori::uiImpostazioniCentro, &Valori::uiLineeFinestre
+            };
+            bool& b = valori().*(campi[id - Z_UI_TOGGLE]);
+            b = !b;
+        } else if (id == 120 || id == 121) valori().riduzione = id - 120;   // stile della riduzione a icona (1.3.0)
         else if (id >= 130 && id <= 132) valori().angoli = id - 130;   // angoli (1.3.0, Fase 3)
         else if (id >= 100 && id < 100 + testi::N_LINGUE) { valori().lingua = id - 100; testi::lingua() = valori().lingua; }
         else if (id < (int)voci.size()) {
@@ -1214,7 +1275,7 @@ private:
         if (v.fin) { vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); }
         if (v.fin && fuori) SetWindowPos(v.fin, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (daCentro && dockSu) dockSu(false);   // (dopo tornaAlCentro: col pannello gia' aperto il dock non scende)
-        aperta = false; daCentro = false; daPunto = false; morph = 0; mx = 1; rientra = false; fuori = false; fuoriDopo = false; sliderWPlugDrag = -1;
+        aperta = false; daCentro = false; daPunto = false; morph = 0; mx = 1; rientra = false; fuori = false; fuoriDopo = false; sliderWPlugDrag = -1; uiPersonalizzaAperto = false;
     }
 
     // forma del vetro 0..1 (0 = rettangolo del centro di controllo, 1 = impostazioni). Tutte e due le direzioni
@@ -1413,6 +1474,102 @@ private:
             }
             return (valori().*campo) ? 1.0f : 0.0f;
         };
+        if (!widgetSubAperto && sezione == S_DOCK) {
+            const Valori& val = valori();
+            const bool isNuova = val.uiNuova(), isClassica = val.uiClassica(), isCustom = !isNuova && !isClassica;
+            const D2D1_RECT_F rl = {L, y, R, y + 102 * d};
+            riquadro(rl, false);
+
+            const std::wstring btnTxt = testi::t(L"Personalizza", L"Customize");
+            const float btnW = v.larghezza(btnTxt, fCentro) + 34 * d;
+            const D2D1_RECT_F rb = {rl.right - 16 * d - btnW, rl.top + 11 * d, rl.right - 16 * d, rl.top + 39 * d};
+            aggiungiZona(rb, Z_UI_PERSONALIZZA);
+            if (uiPersonalizzaAperto) {
+                v.pen->SetColor(D2D1::ColorF(blu.r, blu.g, blu.b, (sopra == Z_UI_PERSONALIZZA ? 0.24f : 0.16f) * (float)e));
+            } else {
+                v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, (sopra == Z_UI_PERSONALIZZA ? 0.16f : 0.08f) * (float)e)
+                                        : D2D1::ColorF(0, 0, 0, (sopra == Z_UI_PERSONALIZZA ? 0.10f : 0.05f) * (float)e));
+            }
+            v.rt->FillRoundedRectangle({rb, 14 * d, 14 * d}, v.pen);
+            const D2D1_COLOR_F btnInk = uiPersonalizzaAperto ? D2D1::ColorF(blu.r, blu.g, blu.b, (float)e) : inkS;
+            v.testo(btnTxt, fCentro, {rb.left + 8 * d, rb.top, rb.right - 18 * d, rb.bottom}, btnInk);
+            {
+                const float cx = rb.right - 14 * d, cy = (rb.top + rb.bottom) / 2;
+                v.pen->SetColor(btnInk);
+                if (uiPersonalizzaAperto) {
+                    v.rt->DrawLine({cx - 3.5f * d, cy + 2.0f * d}, {cx, cy - 1.5f * d}, v.pen, 1.5f * d);
+                    v.rt->DrawLine({cx, cy - 1.5f * d}, {cx + 3.5f * d, cy + 2.0f * d}, v.pen, 1.5f * d);
+                } else {
+                    v.rt->DrawLine({cx - 3.5f * d, cy - 1.5f * d}, {cx, cy + 2.0f * d}, v.pen, 1.5f * d);
+                    v.rt->DrawLine({cx, cy + 2.0f * d}, {cx + 3.5f * d, cy - 1.5f * d}, v.pen, 1.5f * d);
+                }
+            }
+
+            v.testo(testi::t(L"Stile interfaccia", L"UI Style"), fVoce, {rl.left + 16 * d, rl.top + 8 * d, rb.left - 10 * d, rl.top + 30 * d}, inkS);
+            const std::wstring subTxt = isNuova ? testi::t(L"Predefinito 1.4.0", L"Default 1.4.0")
+                                      : isClassica ? testi::t(L"Classico 1.3.1", L"Classic 1.3.1")
+                                      : testi::t(L"Personalizzato", L"Custom");
+            const D2D1_COLOR_F subCol = isCustom ? D2D1::ColorF(blu.r, blu.g, blu.b, 0.92f * (float)e) : tenueS;
+            v.testo(subTxt, fSotto, {rl.left + 16 * d, rl.top + 28 * d, rb.left - 10 * d, rl.top + 46 * d}, subCol);
+
+            const float x0 = rl.left + 16 * d, larg = rl.right - 16 * d - x0, h = 34 * d, yl = rl.top + 54 * d;
+            v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f * (float)e) : D2D1::ColorF(0, 0, 0, 0.06f * (float)e));
+            v.rt->FillRoundedRectangle({{x0, yl, x0 + larg, yl + h}, h / 2, h / 2}, v.pen);
+            const wchar_t* nomi[2] = {testi::t(L"Nuova", L"New"), testi::t(L"Classica", L"Classic")};
+            const bool attivi[2] = {isNuova, isClassica};
+            const int ids[2] = {Z_UI_NUOVA, Z_UI_CLASSICA};
+            for (int i = 0; i < 2; i++) {
+                const D2D1_RECT_F r = {x0 + larg * i / 2 + 3 * d, yl + 3 * d, x0 + larg * (i + 1) / 2 - 3 * d, yl + h - 3 * d};
+                aggiungiZona(r, ids[i]);
+                if (attivi[i]) {
+                    v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.22f * (float)e) : D2D1::ColorF(1, 1, 1, 0.95f * (float)e));
+                    v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                } else if (sopra == ids[i]) {
+                    v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
+                    v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                }
+                v.testo(nomi[i], fCentro, r, inkS);
+            }
+            y += 108 * d;
+
+            if (uiPersonalizzaAperto) {
+                struct UIVoce { const wchar_t *it, *en, *subIt, *subEn; };
+                static const UIVoce uiVoci[4] = {
+                    {L"Vetro del dock composto", L"Compositor dock glass",
+                     L"Sfocatura, tinta, saturazione e luce bordo. Spento: acrilico classico di Windows",
+                     L"Custom blur, tint, saturation, and edge light. Off: classic Windows acrylic"},
+                    {L"Pannelli ancorati al dock", L"Dock-attached panels",
+                     L"Centro di controllo e launcher crescono dal dock. Spento: finestre separate",
+                     L"Control Center and Launcher grow from the dock. Off: separate floating windows"},
+                    {L"Impostazioni integrate", L"Embedded Settings",
+                     L"Apre le impostazioni nel centro di controllo. Spento: finestra separata",
+                     L"Open Settings inside Control Center. Off: standalone Settings window"},
+                    {L"Linee delle finestre aperte", L"Running window lines",
+                     L"Piccole linee per ogni finestra aperta. Spento: singolo pallino classico",
+                     L"Small lines per open window. Off: classic single dot"},
+                };
+                const float yGuidaTop = y, indentL = L + 16 * d;
+                for (int i = 0; i < 4; i++) {
+                    const int zid = Z_UI_TOGGLE + i;
+                    const std::wstring tit = testi::t(uiVoci[i].it, uiVoci[i].en);
+                    const std::wstring sub = testi::t(uiVoci[i].subIt, uiVoci[i].subEn);
+                    const float largTesto = R - indentL - 16 * d - 74 * d;
+                    const bool dueRighe = fSottoCapo && v.larghezza(sub, fSotto) > largTesto;
+                    const float alto = (dueRighe ? 70 : 54) * d;
+                    const D2D1_RECT_F r = {indentL, y, R, y + alto};
+                    aggiungiZona(r, zid);
+                    riquadro(r, sopra == zid);
+                    v.testo(tit, fVoce, {r.left + 16 * d, r.top + 7 * d, r.right - 74 * d, r.top + 29 * d}, inkS);
+                    v.testo(sub, dueRighe ? fSottoCapo : fSotto,
+                            {r.left + 16 * d, r.top + (dueRighe ? 29 : 28) * d, r.right - 74 * d, r.top + (dueRighe ? 65 : 48) * d},
+                            tenueS);
+                    levetta(r.right - 58 * d, (r.top + r.bottom) / 2, (float)uiAnim[i], (float)e);
+                    y += alto + 6 * d;
+                }
+                v.pen->SetColor(D2D1::ColorF(blu.r, blu.g, blu.b, 0.35f * (float)e));
+                v.rt->FillRoundedRectangle({{L + 6 * d, yGuidaTop + 4 * d, L + 8.5f * d, y - 10 * d}, 1.25f * d, 1.25f * d}, v.pen);
+            }
+        }
         if (!widgetSubAperto) {
             for (size_t i = 0; i < voci.size(); i++) {
                 if (voci[i].sezione != sezione) continue;

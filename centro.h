@@ -126,7 +126,8 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // che porta la sua altezza naturale all'altezza del vetro, senza uscire dallo spazio accanto al dock, dalla
     // superficie del pannello o da SCALA_LATO_MAX (oltre, il resto dell'altezza si divide sopra e sotto)
     scalaLato = 1;
-    if (tipo == P_CONTROLLO && verticale() && vetro && !IsRectEmpty(&baseVetroCentro)) {
+    centroDalDock = false;
+    if (uiPannelliDock && tipo == P_CONTROLLO && verticale() && vetro && !IsRectEmpty(&baseVetroCentro)) {
         centroDalDock = true;   // (serve gia' ad altezzaVista qui sotto; si riassegna uguale piu' avanti)
         const float naturale = std::max(1.0f, altezzaControllo());
         const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
@@ -146,7 +147,7 @@ inline auto Motore::apriPannello(int tipo) -> void {
     if (lato == 2) x1 = ic.right + stacco + (int)PW;
     else if (lato == 3) x1 = ic.left - stacco;
     rettPannello = lato == 1 ? RECT{x1 - (int)PW, y1, x1, y1 + (int)PH} : RECT{x1 - (int)PW, y1 - (int)PH, x1, y1};
-    centroDalDock = tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
+    centroDalDock = uiPannelliDock && tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
     if (centroDalDock) {
         if (verticale()) {
             LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - LONG(PH))/2;
@@ -510,7 +511,7 @@ inline auto Motore::renderPannello() -> bool {
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
     const float hv = (float)phVis;
-    if (!centroDalDock) disegnaFondo({0.5f, 0.5f, PW - 0.5f, hv - 0.5f}, scuro);
+    if (!centroDalDock || !vetroComposto) disegnaFondo({0.5f, 0.5f, PW - 0.5f, hv - 0.5f}, scuro);
     elementi.clear();
     dc->PushAxisAlignedClip({0, 0, PW, hv}, D2D1_ANTIALIAS_MODE_ALIASED);
     if (paginaImpostazioni && slotCorrente == 0 && dipingiImpostazioni) {
@@ -3777,7 +3778,11 @@ inline auto Motore::luminositaDaMouse(float x) -> void {
 // tema cambiato (dal centro di controllo o dalle Impostazioni): i vetri seguono il chiaro/scuro
 inline auto Motore::aggiornaTemaVetri() -> void {
     BOOL s = temaScuro(true);
-    for (HWND v : {vetro, vetroStato, vetroOra, vetroPannello, altra.vetroPannello, vetroLauncher}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
+    for (HWND v : {vetro, vetroStato, vetroOra, vetroPannello, altra.vetroPannello, vetroLauncher}) {
+        if (!v) continue;
+        BOOL sv = (v == vetro && !coloreAuto) ? BOOL(fondoScuro) : s;
+        DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &sv, sizeof(sv));
+    }
     dirty = true; pDirty = true; altra.pDirty = true; lDirty = true;
 }
 
@@ -4010,7 +4015,7 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             aggiornaTemaVetri(); dirty = true; pDirty = true;
             break;
         case A_FLUIDWIN: {   // le impostazioni crescono dal vetro del pannello (il contenuto qui svanisce sul posto)
-            if (centroDalDock && mostraPaginaImpostazioni) {
+            if (centroDalDock && uiImpostazioniCentro && mostraPaginaImpostazioni) {
                 paginaImpostazioni = true;
                 pDirty = pAnimazione = true;
                 const LONG spazio = lato == 2 ? schermo.right - rettPannello.left :

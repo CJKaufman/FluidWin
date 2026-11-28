@@ -4273,6 +4273,8 @@ static std::wstring diagnostica() {
          v.dockIcone, v.dockDistanza, (unsigned long)(v.dockColore & 0xFFFFFF), (v.dockColore & impostazioni::COLORE_SCELTO) ? L"" : L" (automatico)", v.dockSchermi, v.dockAI, v.dockLogi, v.logiAnimCarica, v.dockAShark, v.aSharkAnimCarica, v.dockLato, v.dockGiochi, v.dockGioco);
     riga(L"Materiale dock: %ls, sfocatura %d px, saturazione %d%%, luce bordo %d%%",
          gDock.filtraSfondoDock() ? L"composizione" : L"acrilico di sistema", v.dockSfocatura, v.dockSaturazione, v.dockBordo);
+    riga(L"Stile UI: vetroComposto %d, pannelliDock %d, impostazioniCentro %d, lineeFinestre %d",
+         v.uiVetroComposto, v.uiPannelliDock, v.uiImpostazioniCentro, v.uiLineeFinestre);
     // icone fissate del dock (solo conteggi, niente nomi di app): per le segnalazioni di icone doppie, vuote o mancanti
     if (gDockOk) { const auto& f = gDock.diagFissate;
         riga(L"Dock, app fissate: lista di Windows %ls, collegamenti %d, app di pacchetto %d, Squirrel di versioni cancellate %d, senza destinazione %d, file dell'icona mancante %d, doppie %d, scartate %d",
@@ -4327,7 +4329,14 @@ static void applicaImpostazioni() {
     gTastoWin = v.tastoWin;
     gBanner.accendi(v.banner);
     gMenuDestro = v.menuDestro;
-    if (gDockOk) { gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato); }
+    bool riapriImpStandalone = false;
+    bool persAperto = false;
+    if (gDockOk) {
+        riapriImpStandalone = gDock.paginaImpostazioni && (!v.uiPannelliDock || !v.uiImpostazioniCentro);
+        persAperto = gImpostazioni.uiPersonalizzaAperto;
+        gDock.impostaStileUI(v.uiVetroComposto, v.uiPannelliDock, v.uiImpostazioniCentro, v.uiLineeFinestre);
+        gDock.impostaNotch(v.notch); gDock.impostaOraNelDock(v.oraDock); gDock.impostaLato(v.dockLato);
+    }
     // angoli di FluidWin (raggio.h): le finestre di vetro aperte cambiano subito, le altre nascono gia' cosi'
     if (raggio::stile() != v.angoli) {
         raggio::stile() = v.angoli;
@@ -4359,6 +4368,7 @@ static void applicaImpostazioni() {
         wcscpy(gIcona.szTip, gPausa ? testi::t(L"FluidWin (in pausa)", L"FluidWin (paused)") : L"FluidWin");
         if (gIcona.hWnd) Shell_NotifyIconW(NIM_MODIFY, &gIcona);
     }
+    if (riapriImpStandalone) gImpostazioni.riapriInFinestra(persAperto);
     logf("impostazioni: gelatina=%d genio=%d volume=%d angolo=%d wintab=%d wins=%d banner=%d lingua=%d",
          v.gelatina, v.genio, v.volume, v.angolo, v.winTab, v.winS, v.banner, v.lingua);
 }
@@ -5049,6 +5059,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gDock.impostaAShark(impostazioni::valori().dockAShark);
     gDock.impostaASharkAnimCarica(impostazioni::valori().aSharkAnimCarica);
     gDock.impostaASharkGlowColore(impostazioni::valori().aSharkGlowColore);
+    {
+        const impostazioni::Valori& v = impostazioni::valori();
+        gDock.impostaStileUI(v.uiVetroComposto, v.uiPannelliDock, v.uiImpostazioniCentro, v.uiLineeFinestre);
+    }
     gDockOk = gDock.inizializza(inst);
     if (!gDockOk) { gDock.chiudi(); ripristinaBarra(); }
     else { mostraBarreWindows(false); gDock.controllaFinestre(); }

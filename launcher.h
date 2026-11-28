@@ -2298,8 +2298,8 @@ inline auto Motore::apriLauncher(bool giochi) -> void {
     rettLauncher = {x0, y0, x0 + (int)LW, y0 + (int)LH};
     aggiornaAncora(giochi);
     // Come il centro di controllo: se il dock ha il suo vetro, e' lui ad allargarsi fino a diventare il launcher (niente
-    // vetro a parte che cresce dall'icona). Senza (vetro non disponibile) resta la crescita dall'icona App
-    launcherDalDock = vetro && !IsRectEmpty(&baseVetroCentro);
+    // vetro a parte che cresce dall'icona). Senza (vetro non disponibile o disattivato) resta la crescita dall'icona App
+    launcherDalDock = uiPannelliDock && vetro && !IsRectEmpty(&baseVetroCentro);
     if (launcherDalDock) {
         lScala = 1; lVel = 0; lAlfa = 1; lK = 0;
         metaVetroCentro = rettLauncher;
@@ -5025,7 +5025,7 @@ inline auto Motore::renderLauncher() -> bool {
     dc->SetTarget(bersaglioL);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    if (!launcherDalDock) disegnaFondo({0.5f, 0.5f, LW - 0.5f, LH - 0.5f}, scuro);   // (nato dal dock il fondo e' il vetro del dock)
+    if (!launcherDalDock || !vetroComposto) disegnaFondo({0.5f, 0.5f, LW - 0.5f, LH - 0.5f}, scuro);   // (nato dal dock con vetro composto il fondo e' il vetro del dock)
 
     // pulsante di accensione (sospendi, riavvia, arresta, blocca, disconnetti) a destra della ricerca
     {

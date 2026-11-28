@@ -480,7 +480,8 @@ public:
         // Finestre di fondo sotto la superficie Direct2D delle icone.
         WNDCLASSW wv{}; wv.lpfnWndProc = procVetro; wv.hInstance = inst; wv.lpszClassName = L"FluidWin.DockVetro";
         RegisterClassW(&wv);
-        vetro = creaSfondoDock(inst);
+        vetro = uiVetroComposto ? creaSfondoDock(inst) : creaVetro(inst);
+        if (!vetroComposto) aggiornaAlfaVetroClassico();
         vetroStato = creaVetro(inst);
         vetroOra = creaVetro(inst);
 
@@ -1184,9 +1185,73 @@ public:
         for (HWND v : {vetro, vetroStato, vetroOra}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
         dirty = true;
     }
+    bool uiVetroComposto = true;
+    bool uiPannelliDock = true;
+    bool uiImpostazioniCentro = true;
+    bool uiLineeFinestre = true;
+    float alfaClassica() const {
+        return opacita <= 30 ? (0.20f + 0.80f * std::clamp((opacita - 8) / 22.0f, 0.0f, 1.0f)) : 1.0f;
+    }
+    void aggiornaAlfaVetroClassico() {
+        if (!vetro || vetroComposto) return;
+        SetLayeredWindowAttributes(vetro, 0, (BYTE)std::lround(alfaClassica() * 255), LWA_ALPHA);
+    }
+    void impostaStileUI(bool vetroComp, bool pannelliDock, bool impCentro, bool lineeFin) {
+        const bool cambiaVetro = (vetroComp != uiVetroComposto) && (vetroComp != vetroComposto);
+        const bool cambiaPannelli = (pannelliDock != uiPannelliDock);
+        const bool cambiaImp = (impCentro != uiImpostazioniCentro);
+        const bool cambiaLinee = (lineeFin != uiLineeFinestre);
+        uiVetroComposto = vetroComp;
+        uiPannelliDock = pannelliDock;
+        uiImpostazioniCentro = impCentro;
+        uiLineeFinestre = lineeFin;
+        if (!attivo) return;
+        if (cambiaPannelli && !uiPannelliDock) {
+            if (centroDalDock || altra.pannelloTipo != P_NESSUNO) nascondiSchede();
+            if (launcherDalDock) nascondiLauncher();
+        }
+        if (cambiaImp && !uiImpostazioniCentro) {
+            const int slot = slotCorrente;
+            usa(0);
+            if (paginaImpostazioni) nascondiPannello();
+            usa(slot);
+        }
+        if (cambiaVetro && vetro) {
+            const HINSTANCE inst = GetModuleHandleW(nullptr);
+            const bool daMostrare = IsWindowVisible(vetro) || GetPropW(vetro, VETRO_FUORI) != nullptr;
+            HWND vecchio = vetro;
+            HWND nuovo = nullptr;
+            if (vetroComp) {
+                nuovo = creaSfondoDock(inst);
+            } else {
+                sfondoDock.chiudi();
+                vetroComposto = false;
+                nuovo = creaVetro(inst);
+            }
+            if (nuovo) {
+                vetro = nuovo;
+                RemovePropW(vecchio, VETRO_FUORI);
+                RemovePropW(vecchio, raggio::PROP_ANGOLI);
+                DestroyWindow(vecchio);
+                BOOL sc = coloreAuto ? temaScuro() : fondoScuro;
+                DwmSetWindowAttribute(vetro, DWMWA_USE_IMMERSIVE_DARK_MODE, &sc, sizeof(sc));
+                if (!vetroComposto) aggiornaAlfaVetroClassico();
+                if (daMostrare) SetPropW(vetro, VETRO_FUORI, (HANDLE)1);
+                rettVetro = RECT{};
+                if (daMostrare && !nascostoSchermoIntero && !IsRectEmpty(&baseVetroCentro)) {
+                    applicaVetroCentro();
+                    posizionaVetri();
+                }
+            }
+        }
+        if (cambiaVetro || cambiaPannelli || cambiaImp || cambiaLinee) dirty = true;
+        if (cambiaVetro && centroDalDock) pDirty = true;
+        if (cambiaVetro && launcherDalDock) lDirty = true;
+    }
     void impostaMateriale(int blur, int op, int sat, int bordo) {
         if (blur == sfocatura && op == opacita && sat == saturazione && bordo == luceBordo) return;
         sfocatura = blur; opacita = op; saturazione = sat; luceBordo = bordo;
+        aggiornaAlfaVetroClassico();
         dirty = true;
     }
     bool filtraSfondoDock() const { return vetroComposto; }
@@ -1573,7 +1638,10 @@ private:
     int sfocatura = 22, opacita = 30, saturazione = 120, luceBordo = 60;
     vetrodock::Sfondo sfondoDock;
     bool vetroComposto = false;
-    float contrastoCapsule() const { return std::clamp((90 - opacita) / 82.0f, 0.0f, 1.0f); }
+    float contrastoCapsule() const {
+        return !vetroComposto ? std::clamp((1.0f - alfaClassica()) / 0.8f, 0.0f, 1.0f)
+                              : std::clamp((90 - opacita) / 82.0f, 0.0f, 1.0f);
+    }
     int latoIcone = 42;               // impostazione: lato delle icone a riposo, px a 100%
     int distanzaIcone = 6;            // impostazione: distanza fra le icone, px a 100% (GAP)
     static constexpr float INGRANDITE = 66.0f / 42.0f;   // icone ingrandite dalla lente: proporzione fissa con quelle a riposo
@@ -3092,8 +3160,15 @@ private:
             scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f) : D2D1::ColorF(1, 1, 1);
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
         // (col centro o il launcher nati dal dock la tinta la mette il vetro composto, tintaCentro: qui sarebbe doppia)
-        if (!(centroDalDock || launcherDalDock) || !vetroComposto) vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi,
-                                    tinta, opacita / 100.0f, luceBordo / 100.0f);
+        if (!vetroComposto) {
+            const float aCls = alfaClassica();
+            const float baseA = !coloreAuto ? 0.62f : (scuro ? 0.35f : 0.38f);
+            const float tintOverride = opacita > 30 ? (baseA + (0.90f - baseA) * std::clamp((opacita - 30) / 60.0f, 0.0f, 1.0f)) : -1.0f;
+            disegnaFondo(fis({fondoL, fondoT, fondoR, fondoB}), scuro, aCls, coloreAuto ? nullptr : &coloreFondo, tintOverride);
+        } else if (!(centroDalDock || launcherDalDock)) {
+            vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi,
+                                        tinta, opacita / 100.0f, luceBordo / 100.0f);
+        }
         superficiePresa = fis({fondoL, fondoT, fondoR, fondoB});
         if (muoveDock) {
             const float cima = dim.empty() ? fondoT : std::min(fondoT,yb-*std::max_element(dim.begin(),dim.end()));
@@ -3207,12 +3282,16 @@ private:
                  (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && altra.pannelloTipo != P_AI && altra.pannelloTipo != P_LOGI && altra.pannelloTipo != P_ASHARK && altra.pannelloTipo != P_WPLUGIN));
             if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
                 pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.85f * sc) : D2D1::ColorF(0, 0, 0, 0.62f * sc));
-                const int linee = (int)std::clamp<size_t>(v.finestre.size(), 1, 3);
-                const float lung = (linee == 1 ? 12.0f : 7.0f) * dpi, spazio = 3.0f * dpi, alto = 2.4f * dpi;
-                const float tot = linee * lung + (linee - 1) * spazio, cy = yb + PAD * 0.42f;
-                for (int k = 0; k < linee; k++) {
-                    const float x0 = x + d / 2 - tot / 2 + k * (lung + spazio);
-                    dc->FillRoundedRectangle({{x0, cy - alto / 2, x0 + lung, cy + alto / 2}, alto / 2, alto / 2}, pennello);
+                if (uiLineeFinestre) {
+                    const int linee = (int)std::clamp<size_t>(v.finestre.size(), 1, 3);
+                    const float lung = (linee == 1 ? 12.0f : 7.0f) * dpi, spazio = 3.0f * dpi, alto = 2.4f * dpi;
+                    const float tot = linee * lung + (linee - 1) * spazio, cy = yb + PAD * 0.42f;
+                    for (int k = 0; k < linee; k++) {
+                        const float x0 = x + d / 2 - tot / 2 + k * (lung + spazio);
+                        dc->FillRoundedRectangle({{x0, cy - alto / 2, x0 + lung, cy + alto / 2}, alto / 2, alto / 2}, pennello);
+                    }
+                } else {
+                    dc->FillEllipse({{x + d / 2, yb + PAD * 0.50f}, 2.0f * dpi, 2.0f * dpi}, pennello);
                 }
             }
         }
@@ -3785,10 +3864,11 @@ private:
     // velo chiaro, bordo luminoso e sottile contorno scuro: stessa forma del vetro sotto
     // fondo di vetro (velo e bordi sopra il vetro acrilico); a: opacita' (quella del dock, impostazione; 1 i pannelli)
     // tinta: colore scelto per il dock (nullptr: chiaro o scuro col tema), piu' coprente perche' si veda
-    void disegnaFondo(const D2D1_RECT_F& f, bool scuro, float a = 1, const D2D1_COLOR_F* tinta = nullptr) {
+    void disegnaFondo(const D2D1_RECT_F& f, bool scuro, float a = 1, const D2D1_COLOR_F* tinta = nullptr, float alfaTinta = -1) {
         const float rIn = std::max(0.0f, RAGGIO - 0.5f);
-        pennello->SetColor(tinta ? D2D1::ColorF(tinta->r, tinta->g, tinta->b, 0.62f * a)
-                                 : scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f, 0.35f * a) : D2D1::ColorF(1, 1, 1, 0.38f * a));
+        const float at = alfaTinta >= 0 ? alfaTinta : (tinta ? 0.62f * a : (scuro ? 0.35f : 0.38f) * a);
+        pennello->SetColor(tinta ? D2D1::ColorF(tinta->r, tinta->g, tinta->b, at)
+                                 : scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f, at) : D2D1::ColorF(1, 1, 1, at));
         dc->FillRoundedRectangle({f, RAGGIO, RAGGIO}, pennello);
         pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.14f * a) : D2D1::ColorF(1, 1, 1, 0.75f * a));
         dc->DrawRoundedRectangle({{f.left + 0.5f, f.top + 0.5f, f.right - 0.5f, f.bottom - 0.5f}, rIn, rIn}, pennello, 1.0f);
