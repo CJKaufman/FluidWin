@@ -1184,6 +1184,12 @@ public:
         BOOL s = coloreAuto ? temaScuro() : fondoScuro;
         for (HWND v : {vetro, vetroStato, vetroOra}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
         dirty = true;
+        if (centroDalDock) {
+            const int slot = slotCorrente;
+            usa(0);
+            pDirty = true;
+            usa(slot);
+        }
     }
     bool uiVetroComposto = true;
     bool uiPannelliDock = true;
@@ -3278,8 +3284,8 @@ private:
             const bool aSharkAttivo = v.avvio == AVVIO_ASHARK && schedaAperta(P_ASHARK);
             const bool wplugAttivo = eWPlugin(v.avvio) && schedaAperta(P_WPLUGIN) && wplugIdAperto == idWPlugin(v.avvio);
             const bool ctrlAttivo = v.avvio == AVVIO_CONTROLLO &&
-                ((pannelloTipo != P_NESSUNO && !pChiusura && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_ASHARK && pannelloTipo != P_WPLUGIN) ||
-                 (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && altra.pannelloTipo != P_AI && altra.pannelloTipo != P_LOGI && altra.pannelloTipo != P_ASHARK && altra.pannelloTipo != P_WPLUGIN));
+                ((pannelloTipo != P_NESSUNO && !pChiusura && !ePannelloWidget(pannelloTipo)) ||
+                 (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && !ePannelloWidget(altra.pannelloTipo)));
             if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
                 pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.85f * sc) : D2D1::ColorF(0, 0, 0, 0.62f * sc));
                 if (uiLineeFinestre) {
@@ -4158,13 +4164,19 @@ private:
 
     void azioneStato(int i) {
         switch (i) {
-            case CONTROLLO: apriPannello(P_CONTROLLO); break;   // pannelli nostri: quelli di Windows fanno risalire la barra
+            case CONTROLLO: apriCentro(P_CONTROLLO); break;   // pannelli nostri: quelli di Windows fanno risalire la barra
             case ORA:      apriCentro(P_NOTIFICHE); break;     // notifiche e calendario, come un clic sul notch
         }
     }
 
     // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
     enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN };
+    static constexpr bool ePannelloWidget(int tipo) {
+        return tipo == P_AI || tipo == P_LOGI || tipo == P_ASHARK || tipo == P_WPLUGIN;
+    }
+    static constexpr bool ePannelloDock(int tipo) {
+        return tipo == P_CONTROLLO || ePannelloWidget(tipo);
+    }
     static const UINT WM_AI_AGGIORNATO = WM_APP + 33;
     static const UINT WM_LOGI_AGGIORNATO = WM_APP + 52;
     static const UINT WM_WPLUGIN_AGGIORNATO = WM_APP + 53;

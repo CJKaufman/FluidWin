@@ -110,6 +110,7 @@ inline auto Motore::apriPannello(int tipo) -> void {
     }
     if (tipo == P_CONTROLLO) { leggiUscita(); sis.avvia(); sis.rileggi(); }
     pannelloTipo = tipo; pChiusura = false; pT0 = adesso(); pK = -1;
+    pDissolvi = 0; pOpContenuto = 1;
     dirty = true;   // il dock risale subito con il pannello (aperto anche dal notch o da Win+N: senza, aspettava il suo timer)
     pSopra = pPremuto = -1; evidP.clear(); trascinaVolume = false; pMouseDentro = false;
     PW = PWMAX;
@@ -121,14 +122,17 @@ inline auto Motore::apriPannello(int tipo) -> void {
     int y1 = ic.top - stacco;   // (bordo in basso del pannello; col dock in alto e' quello in alto)
     if (lato == 1) y1 = ic.bottom + stacco;
     else if (verticale()) y1 = std::min((int)ic.bottom + (int)PAD, (int)schermo.bottom - 8);
-    phDisponibile = std::max(200 * dpi, (float)(lato == 1 ? schermo.bottom - y1 : y1 - schermo.top) - 12 * dpi);
     // Dock ai lati (vedi scalaLato): il centro di controllo nasce dal vetro del dock e lo riempie. La scala e' quella
     // che porta la sua altezza naturale all'altezza del vetro, senza uscire dallo spazio accanto al dock, dalla
     // superficie del pannello o da SCALA_LATO_MAX (oltre, il resto dell'altezza si divide sopra e sotto)
     scalaLato = 1;
-    centroDalDock = false;
-    if (uiPannelliDock && tipo == P_CONTROLLO && verticale() && vetro && !IsRectEmpty(&baseVetroCentro)) {
-        centroDalDock = true;   // (serve gia' ad altezzaVista qui sotto; si riassegna uguale piu' avanti)
+    centroDalDock = uiPannelliDock && ePannelloDock(tipo) && vetro && !IsRectEmpty(&baseVetroCentro);
+    if (centroDalDock && verticale()) {
+        phDisponibile = std::max(200 * dpi, (float)(schermo.bottom - schermo.top) - 16 * dpi);
+    } else {
+        phDisponibile = std::max(200 * dpi, (float)(lato == 1 ? schermo.bottom - y1 : y1 - schermo.top) - 12 * dpi);
+    }
+    if (centroDalDock && tipo == P_CONTROLLO && verticale()) {
         const float naturale = std::max(1.0f, altezzaControllo());
         const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
         const float spazioX = float(lato == 2 ? schermo.right - (ic.right + stacco) : (ic.left - stacco) - schermo.left) - 8 * dpi;
@@ -147,7 +151,6 @@ inline auto Motore::apriPannello(int tipo) -> void {
     if (lato == 2) x1 = ic.right + stacco + (int)PW;
     else if (lato == 3) x1 = ic.left - stacco;
     rettPannello = lato == 1 ? RECT{x1 - (int)PW, y1, x1, y1 + (int)PH} : RECT{x1 - (int)PW, y1 - (int)PH, x1, y1};
-    centroDalDock = uiPannelliDock && tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
     if (centroDalDock) {
         if (verticale()) {
             LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - LONG(PH))/2;
@@ -220,7 +223,7 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
 inline auto Motore::cambiaVista(int tipo, D2D1_POINT_2F origine) -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || tipo == pannelloTipo) return;
     vistaPrima = pannelloTipo; phPrima = PH;
-    vistaAvanti = tipo != P_CONTROLLO && tipo != P_AI && tipo != P_LOGI && tipo != P_ASHARK && tipo != P_WPLUGIN;
+    vistaAvanti = !ePannelloDock(tipo);
     if (vistaAvanti) origineVista = origineRitorno = origine;
     preparaVista(tipo);
     pannelloTipo = tipo;
@@ -231,7 +234,7 @@ inline auto Motore::cambiaVista(int tipo, D2D1_POINT_2F origine) -> void {
     pAnimazione = true; pDirty = true;
 }
 
-inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_ASHARK && pannelloTipo != P_WPLUGIN && pannelloTipo != P_NESSUNO) cambiaVista(P_CONTROLLO, origineRitorno); }
+inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_NESSUNO && !ePannelloDock(pannelloTipo)) cambiaVista(P_CONTROLLO, origineRitorno); }
 
 inline auto Motore::inTransizione() const -> bool { return tVista >= 0; }
 
@@ -368,11 +371,13 @@ inline auto Motore::nascondiPannello() -> void {
         centroDalDock = false; aperturaVetroCentro = 0;
         applicaVetroCentro();
     }
+    const int tipoPrima = pannelloTipo;
+    const bool eraChiusura = pChiusura;
+    pannelloTipo = P_NESSUNO; pChiusura = false; pAnimazione = false; pDirty = false;
     if (pannello) ShowWindow(pannello, SW_HIDE);
     if (vetroPannello) ShowWindow(vetroPannello, SW_HIDE);
-    if (pannelloTipo != P_NESSUNO) { pannelloChiuso = pannelloTipo; pChiusoT = adesso(); }
-    if (registro && pannelloTipo != P_NESSUNO) { char b[80]; snprintf(b, 80, "pannello %d nascosto%s", pannelloTipo, pChiusura ? " (fine chiusura)" : ""); scrivi(b); }
-    pannelloTipo = P_NESSUNO; pChiusura = false; pAnimazione = false; pDirty = false;
+    if (tipoPrima != P_NESSUNO) { pannelloChiuso = tipoPrima; pChiusoT = adesso(); }
+    if (registro && tipoPrima != P_NESSUNO) { char b[80]; snprintf(b, 80, "pannello %d nascosto%s", tipoPrima, eraChiusura ? " (fine chiusura)" : ""); scrivi(b); }
     pDissolvi = 0; pOpContenuto = 1;
     dirty = true;   // pannello chiuso: il dock puo' tornare giu' (se deve)
     phVis = 0; phVel = 0; tVista = -1; vistaPrima = P_NESSUNO;
@@ -405,7 +410,10 @@ inline auto Motore::posizionaPannello(double k) -> void {
             LONG w = std::min(LONG(larghezzaSuperficieCentro),LONG(std::round(PWMAX * scalaLato) + std::round(extraImpostazioni)));
             if (lato == 2) rettPannello.right = std::min(schermo.right,rettPannello.left+w);
             else rettPannello.left = std::max(schermo.left,rettPannello.right-w);
-            PW = float(rettPannello.right-rettPannello.left);
+            if (PW != float(rettPannello.right-rettPannello.left)) {
+                PW = float(rettPannello.right-rettPannello.left);
+                pDirty = true;
+            }
         }
         const RECT& r = rettPannello;
         metaVetroCentro = r;
@@ -479,7 +487,13 @@ inline auto Motore::renderPannello() -> bool {
     if (molla(phVis, phVel, PH, 210, 0.86, 0.3)) pAnimazione = true;
     const LONG alto = (LONG)std::lround(phVis);
     if (rettPannello.bottom - rettPannello.top != alto) {   // (col dock in alto resta fermo il bordo in alto, sotto il dock)
-        if (lato == 1) rettPannello.bottom = rettPannello.top + alto; else rettPannello.top = rettPannello.bottom - alto;
+        if (slotCorrente == 0 && centroDalDock && verticale()) {
+            LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - alto) / 2;
+            top = std::clamp(top, schermo.top, std::max(schermo.top, schermo.bottom - alto));
+            rettPannello.top = top;
+            rettPannello.bottom = top + alto;
+        } else if (lato == 1) rettPannello.bottom = rettPannello.top + alto;
+        else rettPannello.top = rettPannello.bottom - alto;
     }
     if (slotCorrente == 0 && centroDalDock && molla(extraImpostazioni,velocitaExtraImpostazioni,
             paginaImpostazioni ? extraImpostazioniObiettivo : 0, 230, 1.0, .1)) pAnimazione = true;
@@ -505,7 +519,7 @@ inline auto Motore::renderPannello() -> bool {
         pDirty = true;
     }
 
-    const bool scuro = temaScuro();
+    const bool scuro = (centroDalDock && !coloreAuto) ? fondoScuro : temaScuro();
     const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f);
     dc->SetTarget(bersaglioP);
     dc->BeginDraw();
@@ -2366,6 +2380,7 @@ inline auto Motore::apriWPlugin(const std::wstring& id) -> void {
         wplugIdAperto = id;
         if (!lChiusura) chiudiLauncher();
         if (dopo != 2) apriDopo(2, P_WPLUGIN);
+        else dopoTipo = P_WPLUGIN;
         return;
     }
     usa(0);
@@ -2373,11 +2388,12 @@ inline auto Motore::apriWPlugin(const std::wstring& id) -> void {
         chiudiPannello();
         return;
     }
-    if (pannelloTipo != P_NESSUNO && !(pannelloTipo == P_WPLUGIN && pChiusura && wplugIdAperto == id)) {
+    const bool riprendeChiusura = (pannelloTipo == P_WPLUGIN && pChiusura && wplugIdAperto == id);
+    if (pannelloTipo != P_NESSUNO && !riprendeChiusura) {
         nascondiPannello();
     }
     wplugIdAperto = id;
-    wplugScroll = 0;
+    if (!riprendeChiusura) wplugScroll = 0;
     apriPannello(P_WPLUGIN);
 }
 
@@ -4630,14 +4646,15 @@ inline auto Motore::apriPannelloIsola(int tipo) -> void { if (attivo && tipo >= 
 inline auto Motore::apriCentro(int tipo) -> void {
     if (registro) { char b[120]; snprintf(b, 120, "centro di controllo: chiesta vista %d (attivo %d, schermo intero %d, launcher %d, vista ora %d%s)", tipo, (int)attivo, (int)nascostoSchermoIntero, (int)lAperto, pannelloTipo, pChiusura ? ", si chiude" : ""); scrivi(b); }
     if (!attivo || nascostoSchermoIntero) return;
-    if (lAperto) { if (!lChiusura) chiudiLauncher(); if (dopo != 2) apriDopo(2, tipo); return; }
+    if (lAperto) { if (!lChiusura) chiudiLauncher(); if (dopo != 2) apriDopo(2, tipo); else dopoTipo = tipo; return; }
     usa(0);
     if (pannelloTipo != P_NESSUNO && !pChiusura) {
-        if (pannelloTipo == tipo || (tipo == P_CONTROLLO && pannelloTipo != P_AI && pannelloTipo != P_LOGI && pannelloTipo != P_ASHARK && pannelloTipo != P_WPLUGIN)) { chiudiPannello(); return; }
-        if (tipo == P_AI || pannelloTipo == P_AI || tipo == P_LOGI || pannelloTipo == P_LOGI || tipo == P_ASHARK || pannelloTipo == P_ASHARK || tipo == P_WPLUGIN || pannelloTipo == P_WPLUGIN) { nascondiPannello(); apriPannello(tipo); return; }
+        if (pannelloTipo == tipo || (tipo == P_CONTROLLO && !ePannelloWidget(pannelloTipo))) { chiudiPannello(); return; }
+        if (ePannelloWidget(tipo) || ePannelloWidget(pannelloTipo)) { nascondiPannello(); apriPannello(tipo); return; }
         cambiaVista(tipo, {PW / 2, PH / 2});   // (da fuori: la vista nuova si apre dal centro)
         return;
     }
+    if (pannelloTipo != P_NESSUNO && pannelloTipo != tipo) nascondiPannello();
     apriPannello(tipo);
 }
 
