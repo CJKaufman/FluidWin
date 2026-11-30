@@ -4862,6 +4862,7 @@ private:
     float LW = 0, LWBASE = 0, LH = 0, LEXTRA = 0;      // misure del launcher; sotto, lo spazio fino all'icona da cui esce
     float LHMAX = 0;                       // altezza della sua superficie (LH si adatta allo schermo a ogni apertura)
     UINT larghezzaSuperficieLauncher = 0, altezzaSuperficieLauncher = 0;
+    int lColonneFisse = 6;
     HWND primaDelLauncher = nullptr;       // finestra in primo piano prima dell'apertura
     bool lRipreso = false;                 // primo piano gia' ripreso una volta dopo l'apertura (vedi WM_ACTIVATE)
     RECT rettLauncher{};                   // il launcher vero e proprio (la finestra arriva piu' in basso, fino all'icona)
