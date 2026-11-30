@@ -412,9 +412,7 @@ inline auto Motore::disegnaFileLauncher(bool scuro, D2D1_COLOR_F ink) -> bool {
 }
 
 // misure della griglia (coordinate del launcher)
-inline auto Motore::lColonne() const -> float {
-    return (float)std::max(6, (int)std::floor((LW - 48 * dpi) / (118.0f * dpi)));
-}
+inline auto Motore::lColonne() const -> float { return (float)std::max(6, lColonneFisse); }
 
 inline auto Motore::lCellaW() const -> float { return (LW - 48 * dpi) / lColonne(); }
 
@@ -561,8 +559,16 @@ inline auto Motore::apriLauncher() -> void {
     // Come il centro di controllo: se il dock ha il suo vetro, e' lui ad allargarsi fino a diventare il launcher (niente
     // vetro a parte che cresce dall'icona). Senza (vetro non disponibile) resta la crescita dall'icona App
     launcherDalDock = vetro && !IsRectEmpty(&baseVetroCentro);
+    lColonneFisse = 6;
     if (launcherDalDock) {
         lScala = 1; lVel = 0; lAlfa = 1; lK = 0;
+        if (!verticale()) {
+            float totRiposo = 0;
+            disponi(std::vector<float>(voci.size(), S), &totRiposo);
+            const float maxW = (float)std::min(LONG(larghezzaSuperficieLauncher), schermo.right - schermo.left);
+            const float wRiposo = std::min(maxW, std::max(totRiposo + 2 * PAD, LWBASE));
+            lColonneFisse = std::max(6, (int)std::floor((wRiposo - 48 * dpi) / (118.0f * dpi)));
+        }
         metaVetroCentro = rettLauncher;
         allineaLauncherAlDock();
         scrivi("launcher: nasce dal vetro del dock");
