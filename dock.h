@@ -675,10 +675,11 @@ public:
         ultimoT = t;
         // una sola attesa del vblank: sull'ultimo Present del fotogramma
         bool p = pannelloDaDisegnare();
-        const bool lnc = launcherDaDisegnare();
+        bool lnc = launcherDaDisegnare();
         if (dirty || inMovimento) {
             render(t); diagFotogrammi++;
             p = pannelloDaDisegnare();   // la larghezza del dock puo' aver richiesto un nuovo disegno del centro
+            lnc = launcherDaDisegnare();
             controllaGpu(sc->Present(vsync && !p && !lnc ? 1 : 0, 0));
             dirty = false;
         }
@@ -3188,7 +3189,9 @@ private:
             allineaPannelloAlDock();
             usa(slot);
         }
-        applicaVetroCentro();
+        if (launcherDalDock) allineaLauncherAlDock();
+        if (!(centroDalDock && pannelloDaDisegnare()) && !(launcherDalDock && launcherDaDisegnare()))
+            applicaVetroCentro();
         zonaDockL = fondoL; zonaDockR = fondoR;
 
         // icone (la trascinata per ultima, sopra le altre)
@@ -4799,12 +4802,42 @@ private:
 
     void posizionaVetri() {
         vetroDaRiposizionare = false;
-        SetWindowPos(icone, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        for (HWND v : {vetro, vetroStato, vetroOra}) SetWindowPos(v, icone, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if (centroDalDock) { const int slot = slotCorrente; ordinaSchede(); usa(slot); }
-        // launcher nato dal dock: sopra le icone e quindi sopra il vetro del dock che gli fa da fondo (senza, il vetro
-        // sfocato finiva sopra il contenuto del launcher)
-        if (launcherDalDock && launcher) SetWindowPos(launcher, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        HWND ordine[8]{};
+        int n = 0;
+        auto aggiungi = [&](HWND h) { if (h) ordine[n++] = h; };
+        if (centroDalDock) {
+            const int slot = slotCorrente;
+            usa(0);
+            const bool primaZero = davanti || altra.pannelloTipo == P_NESSUNO;
+            HWND c0 = pannello, v0 = vetroPannello, c1 = altra.pannello, v1 = altra.vetroPannello;
+            aggiungi(primaZero ? c0 : c1);
+            aggiungi(primaZero ? v0 : v1);
+            aggiungi(primaZero ? c1 : c0);
+            aggiungi(primaZero ? v1 : v0);
+            usa(slot);
+        } else if (launcherDalDock) {
+            aggiungi(launcher);
+        }
+        aggiungi(icone);
+        aggiungi(vetro);
+        aggiungi(vetroStato);
+        aggiungi(vetroOra);
+        if (n == 0) return;
+        const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        HDWP hdwp = BeginDeferWindowPos(n);
+        HWND dopo = HWND_TOPMOST;
+        if (hdwp) {
+            for (int i = 0; i < n && hdwp; i++) {
+                hdwp = DeferWindowPos(hdwp, ordine[i], dopo, 0, 0, 0, 0, f);
+                dopo = ordine[i];
+            }
+            if (hdwp && EndDeferWindowPos(hdwp)) return;
+        }
+        dopo = HWND_TOPMOST;
+        for (int i = 0; i < n; i++) {
+            SetWindowPos(ordine[i], dopo, 0, 0, 0, 0, f);
+            dopo = ordine[i];
+        }
     }
 
     // ---- launcher: tutte le app, con la ricerca (tasto Win o icona "App" del dock) ----
@@ -4826,8 +4859,9 @@ private:
     HWND launcher = nullptr, vetroLauncher = nullptr;
     IDXGISwapChain1* scL = nullptr; IDCompositionTarget* targetL = nullptr; IDCompositionVisual* visualL = nullptr;
     IDCompositionEffectGroup* effettoL = nullptr; ID2D1Bitmap1* bersaglioL = nullptr;
-    float LW = 0, LH = 0, LEXTRA = 0;      // misure del launcher; sotto, lo spazio fino all'icona da cui esce
+    float LW = 0, LWBASE = 0, LH = 0, LEXTRA = 0;      // misure del launcher; sotto, lo spazio fino all'icona da cui esce
     float LHMAX = 0;                       // altezza della sua superficie (LH si adatta allo schermo a ogni apertura)
+    UINT larghezzaSuperficieLauncher = 0, altezzaSuperficieLauncher = 0;
     HWND primaDelLauncher = nullptr;       // finestra in primo piano prima dell'apertura
     bool lRipreso = false;                 // primo piano gia' ripreso una volta dopo l'apertura (vedi WM_ACTIVATE)
     RECT rettLauncher{};                   // il launcher vero e proprio (la finestra arriva piu' in basso, fino all'icona)
@@ -4916,6 +4950,7 @@ private:
     bool launcherDaDisegnare() const;
 
     bool creaLauncher(HINSTANCE inst);
+    void allineaLauncherAlDock();
 
     static bool appUtile(const std::wstring& nome, const std::wstring& par);
 
