@@ -4365,6 +4365,7 @@ static void applicaImpostazioni() {
     if (gDockOk) { gDock.impostaAutoNascondi(v.dockAuto); gDock.impostaSpazio(v.dockSpazio); gDock.impostaAltriSchermi(v.dockSchermi); gDock.impostaAnteprime(v.dockAnteprime);
                    gDock.impostaGiochi(v.dockGiochi); gDock.impostaAI(v.dockAI); gDock.impostaAINascondiCLI(v.aiNascondiCLI); gDock.impostaLogi(v.dockLogi); gDock.impostaLogiAnimCarica(v.logiAnimCarica); gDock.impostaLogiGlowColore(v.logiGlowColore);
                    gDock.impostaAShark(v.dockAShark); gDock.impostaASharkAnimCarica(v.aSharkAnimCarica); gDock.impostaASharkGlowColore(v.aSharkGlowColore);
+                   gDock.impostaGitHub(v.dockGitHub); gDock.impostaGitHubIntervallo(v.githubIntervallo); gDock.impostaGitHubAnim(v.githubAnim);
                    applicaCursoriDock(); gDock.impostaColore(v.dockColore);
                    const StatoSchermo stato = statoSchermoAttuale();
                    gLauncherTasto = stato == StatoSchermo::Normale;
@@ -5077,6 +5078,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gDock.impostaAShark(impostazioni::valori().dockAShark);
     gDock.impostaASharkAnimCarica(impostazioni::valori().aSharkAnimCarica);
     gDock.impostaASharkGlowColore(impostazioni::valori().aSharkGlowColore);
+    gDock.impostaGitHub(impostazioni::valori().dockGitHub);
+    gDock.impostaGitHubIntervallo(impostazioni::valori().githubIntervallo);
+    gDock.impostaGitHubAnim(impostazioni::valori().githubAnim);
     {
         const impostazioni::Valori& v = impostazioni::valori();
         gDock.impostaStileUI(v.uiVetroComposto, v.uiPannelliDock, v.uiImpostazioniCentro, v.uiLineeFinestre);
@@ -5191,6 +5195,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     };
     gImpostazioni.apriGHub = [] { logitech::apriGHub(); };
     gImpostazioni.apriAShark = [] { attackshark::apriSoftware(); };
+    gImpostazioni.githubStato = [] { return gDock.githubStatoIstantanea(); };
+    gImpostazioni.githubAggiorna = [] { gDock.aggiornaGitHubOra(); };
     gDock.apriControlloRK86 = [](const std::wstring& st) { gASharkUI.apri(st); };
     gImpostazioni.dettagliWPlugin = [](const std::wstring& id, wplugin::Widget& out) {
         return gDockOk && gDock.widgetWPlugin(id, out);

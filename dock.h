@@ -75,6 +75,7 @@
 #include "ai.h"
 #include "logitech.h"
 #include "attackshark.h"
+#include "github.h"
 #include "widget_plugin.h"
 #include <ole2.h>
 #include <commdlg.h>
@@ -122,12 +123,13 @@ static const wchar_t* const AVVIO_CESTINO = L"*cestino";       // cestino (prima
 static const wchar_t* const AVVIO_AI = L"*ai";                 // monitor AI (tra cestino e centro di controllo)
 static const wchar_t* const AVVIO_LOGI = L"*logitech";         // widget Logitech G HUB (tra monitor AI e centro di controllo)
 static constexpr const wchar_t* AVVIO_ASHARK = L"*attackshark"; // widget Attack Shark (tra Logitech e centro di controllo)
+static constexpr const wchar_t* AVVIO_GITHUB = L"*github";      // widget GitHub Pulse (tra Attack Shark e centro di controllo)
 static const wchar_t* const AVVIO_WPLUGIN_PREF = L"*wplugin:";
 static bool eWPlugin(const std::wstring& a) { return a.rfind(AVVIO_WPLUGIN_PREF, 0) == 0; }
 static std::wstring idWPlugin(const std::wstring& a) { return eWPlugin(a) ? a.substr(wcslen(AVVIO_WPLUGIN_PREF)) : std::wstring(); }
-static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || eWPlugin(a); }
+static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || eWPlugin(a); }
 // voci di fondo, sempre in quest'ordine dopo le app aperte, con un separatore prima
-static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || ePilaPers(a) || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || eWPlugin(a) || a == AVVIO_CONTROLLO; }
+static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || ePilaPers(a) || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || eWPlugin(a) || a == AVVIO_CONTROLLO; }
 
 static std::wstring cartellaDownload() {
     PWSTR p = nullptr; std::wstring r;
@@ -413,7 +415,7 @@ static void tastiWin(WORD vk) {
 
 class Motore {
 public:
-    ~Motore() { ripristinaCLIAINascoste(); aiMon.ferma(); logiMon.ferma(); aSharkMon.ferma(); wplugMon.ferma(); }
+    ~Motore() { ripristinaCLIAINascoste(); aiMon.ferma(); logiMon.ferma(); aSharkMon.ferma(); ghMon.ferma(); wplugMon.ferma(); }
     HWND icone = nullptr, vetro = nullptr, vetroStato = nullptr, vetroOra = nullptr;   // vetroOra: la capsula di data e ora
     bool attivo = false;
     long diagMosse = 0, diagFotogrammi = 0;   // diagnostica: movimenti del mouse ricevuti, fotogrammi disegnati
@@ -537,6 +539,7 @@ public:
         if (mostraAI) aiMon.avvia(icone, WM_AI_AGGIORNATO);
         if (mostraLogi) logiMon.avvia(icone, WM_LOGI_AGGIORNATO);
         if (mostraAShark) aSharkMon.avvia(icone, WM_ASHARK_AGGIORNATO);
+        if (mostraGitHub) ghMon.avvia(icone, WM_GITHUB_AGGIORNATO);
         wplugMon.avvia(icone, WM_WPLUGIN_AGGIORNATO);
         return true;
     }
@@ -554,8 +557,9 @@ public:
         const bool d = aiMon.ferma(ms);
         const bool e = logiMon.ferma(ms);
         const bool f = aSharkMon.ferma(ms);
+        const bool h = ghMon.ferma(ms);
         const bool g = wplugMon.ferma(ms);
-        return a && b && c && d && e && f && g;
+        return a && b && c && d && e && f && g && h;
     }
 
     void chiudi() {
@@ -565,6 +569,7 @@ public:
         fermaNotifiche();
         logiMon.ferma();
         aSharkMon.ferma();
+        ghMon.ferma();
         logoControllo.Reset();
         sfondoDock.chiudi();
         vetroComposto = false;
@@ -746,6 +751,7 @@ public:
         sincronizzaAI();
         sincronizzaLogi();
         sincronizzaAShark();
+        sincronizzaGitHub();
         sincronizzaWPlugin();
         // poco dopo l'avvio si preparano icone ed elenco delle app dello Store: il primo pannello si apre subito
         if (conteggioTimer == 6) leggiAppSfondo();
@@ -1013,6 +1019,29 @@ public:
         if (attivo) aggiornaApp();
         dirty = true;
     }
+    void impostaGitHub(bool si) {
+        if (si == mostraGitHub) return;
+        mostraGitHub = si;
+        if (!si) {
+            ghMon.ferma();
+        } else if (icone) {
+            ghMon.avvia(icone, WM_GITHUB_AGGIORNATO);
+        }
+        appDaAggiornare = true;
+        if (attivo) aggiornaApp();
+        dirty = true;
+    }
+    void impostaGitHubIntervallo(int sec) {
+        ghMon.impostaIntervalloSec(sec);
+    }
+    bool githubAnim = true;
+    void impostaGitHubAnim(bool si) {
+        if (si == githubAnim) return;
+        githubAnim = si;
+        dirty = true;
+    }
+    github::Riepilogo githubStatoIstantanea() const { return ghStato; }
+    void aggiornaGitHubOra() { ghMon.aggiornaOra(); }
     static bool leggiAIAvvisi() {
         DWORD v = 1, n = sizeof(v);
         if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FluidWin\\Impostazioni", L"AIAvvisi",
@@ -1623,6 +1652,7 @@ private:
     }
     bool mostraLogi = false;
     bool mostraAShark = false;
+    bool mostraGitHub = false;
     double presenzaOraDock = 0, velocitaOraDock = 0;
     // Testa del dock (1.3.0, notch a scomparsa): all'inizio del dock, speculare a ora e data in fondo, una capsula con la
     // musica (copertina e barrette), il timer in corso (anello e tempo che resta) e i segni di "Tieni sveglio" e "Non
@@ -2318,6 +2348,7 @@ private:
             if (mostraAI) { Voce c; c.fissata = true; c.avvio = AVVIO_AI; c.nome = testi::t(L"Monitor AI", L"AI Monitor"); widgets.push_back(std::move(c)); }
             if (mostraLogi) { Voce c; c.fissata = true; c.avvio = AVVIO_LOGI; c.nome = L"Logitech"; widgets.push_back(std::move(c)); }
             if (mostraAShark) { Voce c; c.fissata = true; c.avvio = AVVIO_ASHARK; c.nome = L"Attack Shark"; widgets.push_back(std::move(c)); }
+            if (mostraGitHub) { Voce c; c.fissata = true; c.avvio = AVVIO_GITHUB; c.nome = L"GitHub"; widgets.push_back(std::move(c)); }
             for (const auto& w : wplugStato.widgets) {
                 if (!w.abilitato) continue;
                 Voce c; c.fissata = true; c.avvio = AVVIO_WPLUGIN_PREF + w.id; c.nome = w.nome;
@@ -2351,7 +2382,7 @@ private:
                     break;
                 }
             }
-            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && v.avvio != AVVIO_ASHARK && !eWPlugin(v.avvio)) {
+            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && v.avvio != AVVIO_ASHARK && v.avvio != AVVIO_GITHUB && !eWPlugin(v.avvio)) {
                 // all'avvio subito (non c'e' ancora niente da animare); poi dal thread delle icone, senza fermare il dock
                 if (primaVolta) v.icona = caricaIcona(sorgenteIcona(v));
                 else chiediIcona(sorgenteIcona(v), 256);
@@ -2641,8 +2672,8 @@ private:
         if (!nuovo || paginaImpostazioni || nessunaScheda() || pChiusura || adesso() - pT0 < 0.15) return;
         POINT pt; GetCursorPos(&pt);
         RECT rp{}; if (pannello && GetWindowRect(pannello, &rp) && PtInRect(&rp, pt)) return;
-        const RECT is = rettIsolaSchermo(), ia = rettAISchermo(), il = rettLogiSchermo(), ias = rettASharkSchermo();
-        if (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || suIconaWPluginSchermo(pt)) return;   // l'icona del centro, AI, Logitech, Attack Shark o widget: decide il suo clic
+        const RECT is = rettIsolaSchermo(), ia = rettAISchermo(), il = rettLogiSchermo(), ias = rettASharkSchermo(), ig = rettGitHubSchermo();
+        if (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || suIconaWPluginSchermo(pt)) return;   // l'icona del centro, AI, Logitech, Attack Shark, GitHub o widget: decide il suo clic
         HWND hw = WindowFromPoint(pt);
         if (schedaFinestra(hw) || finestraMenuTray(hw)) return;
         if (pMenuTray) { pMenuTray = false; return; }
@@ -3251,6 +3282,14 @@ private:
                 disegnaIconaAShark(r, alfa, scuro);
                 if (aSharkAnimCarica && aSharkStato.alcunoInCarica && aSharkStato.batteriaMin >= 0) movimento = true;
             }
+            else if (v.avvio == AVVIO_GITHUB) {
+                disegnaIconaGitHub(r, alfa, scuro);
+                if (githubAnim) {
+                    int ciCorso = 0, ciFall = 0, nonLette = 0, rev = 0;
+                    githubConteggi(ciCorso, ciFall, nonLette, rev);
+                    if (ciCorso > 0 || ciFall > 0) movimento = true;
+                }
+            }
             else if (eWPlugin(v.avvio)) {
                 if (const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio))) {
                     disegnaIconaWPlugin(r, alfa, scuro, *pw);
@@ -3437,6 +3476,36 @@ private:
                     }
                 } else {
                     etichettaTesto = L"Attack Shark";
+                }
+            } else if (v.avvio == AVVIO_GITHUB) {
+                int ciCorso = 0, ciFall = 0, nonLette = 0, rev = 0;
+                githubConteggi(ciCorso, ciFall, nonLette, rev);
+                std::wstring base = !ghStato.utente.empty() ? (L"GitHub \u00b7 @" + ghStato.utente) : L"GitHub";
+                if (ghStato.stato == github::Stato::Pronto) {
+                    wchar_t b[128];
+                    if (ciFall > 0) {
+                        swprintf(b, 128, testi::t(L"%ls \u00b7 %d CI fallite", L"%ls \u00b7 %d CI failed"), base.c_str(), ciFall);
+                        etichettaTesto = b;
+                    } else if (ciCorso > 0) {
+                        swprintf(b, 128, testi::t(L"%ls \u00b7 %d CI in corso", L"%ls \u00b7 %d CI running"), base.c_str(), ciCorso);
+                        etichettaTesto = b;
+                    } else if (nonLette + rev > 0) {
+                        swprintf(b, 128, testi::t(L"%ls \u00b7 %d da leggere", L"%ls \u00b7 %d unread"), base.c_str(), nonLette + rev);
+                        etichettaTesto = b;
+                    } else {
+                        swprintf(b, 128, testi::t(L"%ls \u00b7 %d commit oggi", L"%ls \u00b7 %d commits today"), base.c_str(), ghStato.commitOggi);
+                        etichettaTesto = b;
+                    }
+                } else if (ghStato.stato == github::Stato::Caricamento) {
+                    etichettaTesto = base + testi::t(L" \u00b7 Aggiornamento...", L" \u00b7 Refreshing...");
+                } else if (ghStato.stato == github::Stato::NonAutenticato) {
+                    etichettaTesto = base + testi::t(L" \u00b7 Token richiesto", L" \u00b7 Token required");
+                } else if (ghStato.stato == github::Stato::RateLimit) {
+                    etichettaTesto = base + L" \u00b7 Rate limit";
+                } else if (ghStato.stato == github::Stato::Errore) {
+                    etichettaTesto = base + testi::t(L" \u00b7 Errore rete", L" \u00b7 Network error");
+                } else {
+                    etichettaTesto = base;
                 }
             } else if (eWPlugin(v.avvio)) {
                 const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio));
@@ -4185,6 +4254,7 @@ private:
     static const UINT WM_LOGI_AGGIORNATO = WM_APP + 52;
     static const UINT WM_WPLUGIN_AGGIORNATO = WM_APP + 53;
     static const UINT WM_ASHARK_AGGIORNATO = WM_APP + 56;
+    static const UINT WM_GITHUB_AGGIORNATO = WM_APP + 57;
     ai::Monitor aiMon;
     ai::Riepilogo aiStato;
     uint64_t aiVer = 0;
@@ -4212,6 +4282,26 @@ private:
     float altezzaAShark() const;
     void disegnaAShark(bool scuro, D2D1_COLOR_F ink);
     void apriAShark();
+    github::Monitor ghMon;
+    github::Riepilogo ghStato;
+    void sincronizzaGitHub() {
+        if (!ghMon.pronto.exchange(false)) return;
+        ghStato = ghMon.istantanea();
+        dirty = true;
+    }
+    void githubConteggi(int& ciInCorso, int& ciFallite, int& nonLette, int& reviewPendenti) const {
+        ciInCorso = 0; ciFallite = 0; nonLette = 0; reviewPendenti = 0;
+        for (const auto& c : ghStato.actions) {
+            if (c.esito == github::EsitoCI::InCorso) ciInCorso++;
+            else if (c.esito == github::EsitoCI::Fallito) ciFallite++;
+        }
+        for (const auto& n : ghStato.inbox) {
+            if (n.nonLetta) nonLette++;
+        }
+        for (const auto& t : ghStato.triage) {
+            if (t.richiedeReview) reviewPendenti++;
+        }
+    }
     wplugin::Monitor wplugMon;
     wplugin::Riepilogo wplugStato;
     uint64_t wplugVer = 0;
@@ -4538,6 +4628,11 @@ private:
     int dropSopra = -1;                                      // icona sotto un trascinamento di file (il cestino)
     pila::Pila pilaDownload;
     int numeroDi(const Voce& v) const {
+        if (v.avvio == AVVIO_GITHUB) {
+            int ciCorso = 0, ciFall = 0, nonLette = 0, rev = 0;
+            githubConteggi(ciCorso, ciFall, nonLette, rev);
+            return nonLette + rev;
+        }
         if (numeriNotifiche.empty() || v.avvio.empty() || v.avvio[0] == L'*') return 0;
         const std::wstring a = minuscolo(v.aumid);
         int n = 0;
@@ -5017,11 +5112,13 @@ public:
     D2D1_RECT_F rettAI() const;
     D2D1_RECT_F rettLogi() const;
     D2D1_RECT_F rettAShark() const;
+    D2D1_RECT_F rettGitHub() const;
     D2D1_RECT_F rettWPlugin(const std::wstring& id) const;
     RECT rettIsolaSchermo() const;
     RECT rettAISchermo() const;
     RECT rettLogiSchermo() const;
     RECT rettASharkSchermo() const;
+    RECT rettGitHubSchermo() const;
     RECT rettWPluginSchermo(const std::wstring& id) const;
     bool suIconaWPluginSchermo(POINT pt) const;
     bool isolaVisibile() const;
@@ -5473,6 +5570,121 @@ private:
         if (gFin) gFin->Release();
     }
 
+    void disegnaIconaGitHub(const D2D1_RECT_F& r, float alfa, bool scuro) {
+        const float d = r.right - r.left;
+        pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.16f * alfa) : D2D1::ColorF(1, 1, 1, 0.82f * alfa));
+        dc->FillRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello);
+        pennello->SetColor(D2D1::ColorF(0, 0, 0, (scuro ? 0.3f : 0.08f) * alfa));
+        dc->DrawRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello, 1.0f);
+        if (d <= 8.0f) return;
+
+        int ciCorso = 0, ciFall = 0, nonLette = 0, rev = 0;
+        githubConteggi(ciCorso, ciFall, nonLette, rev);
+
+        const float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        if (githubAnim) {
+            if (ciFall > 0) {
+                const float pulse = 0.5f + 0.5f * std::sin((float)ultimoT * 3.0f);
+                const float swRim = std::max(1.6f, d * 0.055f);
+                pennello->SetColor(D2D1::ColorF(0.98f, 0.28f, 0.25f, (0.28f + 0.34f * pulse) * alfa));
+                dc->DrawRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello, swRim);
+            }
+            if (ciCorso > 0) {
+                const float ra = d * 0.38f;
+                const float sw = std::max(1.6f, d * 0.055f);
+                const float a0 = (float)std::fmod(ultimoT * 2.8, 2.0 * M_PI);
+                pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.12f * alfa) : D2D1::ColorF(0, 0, 0, 0.08f * alfa));
+                dc->DrawEllipse({{cx, cy}, ra, ra}, pennello, sw);
+                disegnaArcoAnello(cx, cy, ra, sw, a0, 1.65f, D2D1::ColorF(0.98f, 0.72f, 0.16f, 0.92f * alfa));
+            }
+        }
+
+        const bool attivoAuth = ghStato.stato == github::Stato::Pronto || ghStato.stato == github::Stato::Caricamento;
+        const float inkA = attivoAuth ? 0.93f : 0.65f;
+        const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(0.92f, 0.94f, 0.96f, inkA * alfa)
+                                       : D2D1::ColorF(0.13f, 0.15f, 0.19f, inkA * alfa);
+        const D2D1_COLOR_F eyeCol = scuro ? D2D1::ColorF(0.14f, 0.16f, 0.20f, alfa)
+                                          : D2D1::ColorF(0.96f, 0.97f, 0.98f, alfa);
+
+        // Crisp Direct2D vector Octocat silhouette
+        const float R = d * 0.265f;
+        ID2D1PathGeometry* gOcto = nullptr;
+        ID2D1GeometrySink* sOcto = nullptr;
+        if (SUCCEEDED(f2d->CreatePathGeometry(&gOcto)) && SUCCEEDED(gOcto->Open(&sOcto))) {
+            sOcto->SetFillMode(D2D1_FILL_MODE_WINDING);
+            sOcto->BeginFigure({cx - R * 0.28f, cy + R * 0.95f}, D2D1_FIGURE_BEGIN_FILLED);
+            // Left torso & curved tail
+            sOcto->AddLine({cx - R * 0.28f, cy + R * 0.68f});
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.62f, cy + R * 0.78f},
+                {cx - R * 0.78f, cy + R * 0.56f},
+                {cx - R * 0.88f, cy + R * 0.44f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.74f, cy + R * 0.42f},
+                {cx - R * 0.64f, cy + R * 0.58f},
+                {cx - R * 0.30f, cy + R * 0.52f}));
+            // Left cheek up to left ear
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.72f, cy + R * 0.46f},
+                {cx - R * 0.92f, cy + R * 0.16f},
+                {cx - R * 0.84f, cy - R * 0.18f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.82f, cy - R * 0.34f},
+                {cx - R * 0.74f, cy - R * 0.48f},
+                {cx - R * 0.64f, cy - R * 0.60f}));
+            // Left ear tip & inner slope
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.72f, cy - R * 0.82f},
+                {cx - R * 0.66f, cy - R * 0.95f},
+                {cx - R * 0.54f, cy - R * 0.96f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.38f, cy - R * 0.92f},
+                {cx - R * 0.26f, cy - R * 0.80f},
+                {cx - R * 0.18f, cy - R * 0.72f}));
+            // Top of head across to right ear
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx - R * 0.06f, cy - R * 0.76f},
+                {cx + R * 0.06f, cy - R * 0.76f},
+                {cx + R * 0.18f, cy - R * 0.72f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx + R * 0.26f, cy - R * 0.80f},
+                {cx + R * 0.38f, cy - R * 0.92f},
+                {cx + R * 0.54f, cy - R * 0.96f}));
+            // Right ear tip & outer slope
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx + R * 0.66f, cy - R * 0.95f},
+                {cx + R * 0.72f, cy - R * 0.82f},
+                {cx + R * 0.64f, cy - R * 0.60f}));
+            // Right cheek down to right torso
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx + R * 0.74f, cy - R * 0.48f},
+                {cx + R * 0.82f, cy - R * 0.34f},
+                {cx + R * 0.84f, cy - R * 0.18f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx + R * 0.92f, cy + R * 0.16f},
+                {cx + R * 0.72f, cy + R * 0.46f},
+                {cx + R * 0.30f, cy + R * 0.52f}));
+            sOcto->AddBezier(D2D1::BezierSegment(
+                {cx + R * 0.34f, cy + R * 0.64f},
+                {cx + R * 0.32f, cy + R * 0.78f},
+                {cx + R * 0.28f, cy + R * 0.95f}));
+            sOcto->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sOcto->Close())) {
+                pennello->SetColor(ink);
+                dc->FillGeometry(gOcto, pennello);
+            }
+        }
+        if (sOcto) sOcto->Release();
+        if (gOcto) gOcto->Release();
+
+        // Subtle eyes for unmistakable Octocat readability
+        const float ex = R * 0.28f, ey = cy - R * 0.08f;
+        const float ew = R * 0.11f, eh = R * 0.17f;
+        pennello->SetColor(eyeCol);
+        dc->FillRoundedRectangle({{cx - ex - ew, ey - eh, cx - ex + ew, ey + eh}, ew, ew}, pennello);
+        dc->FillRoundedRectangle({{cx + ex - ew, ey - eh, cx + ex + ew, ey + eh}, ew, ew}, pennello);
+    }
+
     void disegnaIconaWPlugin(const D2D1_RECT_F& r, float alfa, bool scuro, const wplugin::Widget& w) {
         const float d = r.right - r.left;
         pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.16f * alfa) : D2D1::ColorF(1, 1, 1, 0.82f * alfa));
@@ -5731,6 +5943,7 @@ private:
         if (v.avvio == AVVIO_AI) { aiLetto = true; dirty = true; apriCentro(P_AI); return; }
         if (v.avvio == AVVIO_LOGI) { apriCentro(P_LOGI); return; }
         if (v.avvio == AVVIO_ASHARK) { apriAShark(); return; }
+        if (v.avvio == AVVIO_GITHUB) { ShellExecuteW(nullptr, L"open", L"https://github.com", nullptr, nullptr, SW_SHOWNORMAL); return; }
         if (eWPlugin(v.avvio)) { apriWPlugin(idWPlugin(v.avvio)); return; }
         if (v.avvio == AVVIO_PILA || ePilaPers(v.avvio)) { apriPila(v); return; }
         if (v.avvio == AVVIO_CESTINO) { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); return; }
@@ -5927,7 +6140,7 @@ private:
         const bool libero = premuta < 0 && !trascinando && menu::aperti == 0 && !lAperto && nessunaScheda() && attivo;
         const int s = (mouseDentro && mouseSulDock && libero) ? sopra : -1;
         const bool conFinestre = s >= 0 && s < (int)voci.size() && !voci[s].uscente && !voci[s].finestre.empty() && !anteprimaPropriaASchermoIntero(s) &&
-                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_ASHARK && !eWPlugin(voci[s].avvio);
+                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_ASHARK && voci[s].avvio != AVVIO_GITHUB && !eWPlugin(voci[s].avvio);
         if (s != antCandidata) { antCandidata = s; antSopraT = ora; }
         if (ant.aperta()) {
             ant.riconcilia();   // (via le schede delle finestre chiuse, anche con il mouse sopra)
@@ -6192,6 +6405,20 @@ private:
             if (s == 1) apriAShark();
             else if (s == 2) aSharkMon.aggiornaOra();
             else if (s == 3) attackshark::apriSoftware();
+            return;
+        }
+        if (v.avvio == AVVIO_GITHUB) {
+            std::vector<menu::Voce> vv = {
+                menu::titolo(L"GitHub"),
+                menu::voce(testi::t(L"Apri GitHub", L"Open GitHub"), 1),
+                menu::voce(testi::t(L"Aggiorna ora", L"Refresh now"), 2),
+                menu::separatore(),
+                menu::voce(testi::t(L"Apri github.com", L"Open github.com"), 3),
+            };
+            SetForegroundWindow(icone);
+            const int s = (int)menu::mostra(vv, puntoMenu(pt), icone, lato == 0);
+            if (s == 1 || s == 3) ShellExecuteW(nullptr, L"open", L"https://github.com", nullptr, nullptr, SW_SHOWNORMAL);
+            else if (s == 2) ghMon.aggiornaOra();
             return;
         }
         if (eWPlugin(v.avvio)) {
@@ -6511,6 +6738,7 @@ private:
             case WM_AI_AGGIORNATO: d->sincronizzaAI(); return 0;
             case WM_LOGI_AGGIORNATO: d->sincronizzaLogi(); return 0;
             case WM_ASHARK_AGGIORNATO: d->sincronizzaAShark(); return 0;
+            case WM_GITHUB_AGGIORNATO: d->sincronizzaGitHub(); return 0;
             case WM_WPLUGIN_AGGIORNATO: d->sincronizzaWPlugin(); return 0;
             case WM_APPBAR: if (w == ABN_POSCHANGED && d->appbarOk) d->aggiornaAppbar(); return 0;   // un'altra appbar si e' spostata
             case WM_LAVORO_FATTO: { if (!consegna::riprendi(h, m, (const void*)l)) return 0; Sottofondo* s = (Sottofondo*)l; s->applica(); delete s; return 0; }

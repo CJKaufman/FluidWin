@@ -4542,8 +4542,8 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
                 }
                 // il fuoco va via perche' si e' cliccata l'isola: decide quel clic (apre, chiude o cambia pannello).
                 // Chiudendo qui, il clic subito dopo riaprirebbe quello appena chiuso
-                POINT pt; GetCursorPos(&pt); const RECT is = d->rettIsolaSchermo(), ia = d->rettAISchermo(), il = d->rettLogiSchermo(), ias = d->rettASharkSchermo();
-                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) && (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || d->suIconaWPluginSchermo(pt))) return 0;
+                POINT pt; GetCursorPos(&pt); const RECT is = d->rettIsolaSchermo(), ia = d->rettAISchermo(), il = d->rettLogiSchermo(), ias = d->rettASharkSchermo(), ig = d->rettGitHubSchermo();
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) && (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || d->suIconaWPluginSchermo(pt))) return 0;
                 d->chiudiTutte();
             }
             return 0;
@@ -4602,6 +4602,14 @@ inline auto Motore::rettAShark() const -> D2D1_RECT_F {
     return {x, yb - S, x + S, yb};
 }
 
+inline auto Motore::rettGitHub() const -> D2D1_RECT_F {
+    const auto pos = posizioniRiposo();
+    float x = W - S * 2 - GAP - 12 * dpi;
+    for (size_t i = 0; i < voci.size() && i < pos.size(); i++) if (voci[i].avvio == AVVIO_GITHUB) x = pos[i];
+    const float yb = yBaseRiposo();
+    return {x, yb - S, x + S, yb};
+}
+
 inline auto Motore::rettWPlugin(const std::wstring& id) const -> D2D1_RECT_F {
     const auto pos = posizioniRiposo();
     float x = W - S * 2 - GAP - 12 * dpi;
@@ -4632,6 +4640,12 @@ inline auto Motore::rettLogiSchermo() const -> RECT {
 inline auto Motore::rettASharkSchermo() const -> RECT {
     if (!mostraAShark) return RECT{};
     const D2D1_RECT_F r = rettAShark();
+    return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
+}
+
+inline auto Motore::rettGitHubSchermo() const -> RECT {
+    if (!mostraGitHub) return RECT{};
+    const D2D1_RECT_F r = rettGitHub();
     return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
 }
 

@@ -7,6 +7,7 @@
 #include "pool.h"
 #include "sfondi.h"
 #include "widget_plugin.h"
+#include "github.h"
 #include <shellapi.h>   // DragAcceptFiles: il pacchetto di cursori si trascina nella finestra
 #include <windowsx.h>
 #include <commdlg.h>   // ChooseColorW: il colore del dock scelto a piacere
@@ -69,6 +70,10 @@ struct Valori {
     bool dockAShark = false;      // widget Attack Shark nel dock
     bool aSharkAnimCarica = true; // animazione di ricarica sull'anello Attack Shark
     DWORD aSharkGlowColore = 0;   // colore bagliore ricarica Attack Shark: 0 automatico (ciano), altrimenti 0x00RRGGBB
+    bool dockGitHub = false;      // widget GitHub Pulse nel dock
+    int githubTab = 0;            // scheda predefinita GitHub (0=Triage, 1=Actions, 2=Inbox, 3=Pulse)
+    int githubIntervallo = 90;    // intervallo aggiornamento GitHub in secondi
+    bool githubAnim = true;       // animazioni ambientali sull'icona GitHub
     bool aggiornamenti = true;    // all'avvio chiede a GitHub se c'e' una versione nuova (aggiorna.h)
     bool affianca = true;         // affiancamento di FluidWin al posto dello Snap di Windows (affianca.h)
     int lingua = 0;               // lingua dell'interfaccia (testi::Lingua, 0..N_LINGUE-1)
@@ -189,6 +194,10 @@ inline void carica() {
     v.dockAShark = leggiDword(L"DockAShark", 0);
     v.aSharkAnimCarica = leggiDword(L"ASharkAnimCarica", 1);
     v.aSharkGlowColore = leggiDword(L"ASharkGlowColore", 0) & 0xFFFFFFu;
+    v.dockGitHub = leggiDword(L"DockGitHub", 0) != 0;
+    v.githubTab = std::clamp((int)leggiDword(L"GitHubTab", 0), 0, 3);
+    v.githubIntervallo = std::clamp((int)leggiDword(L"GitHubIntervallo", 90), 30, 3600);
+    v.githubAnim = leggiDword(L"GitHubAnim", 1) != 0;
     v.aggiornamenti = leggiDword(L"Aggiornamenti", 1);
     v.affianca = leggiDword(L"Affiancamento", 1);
     { const DWORD l = leggiDword(L"Lingua", (DWORD)testi::predefinita()); v.lingua = l < (DWORD)testi::N_LINGUE ? (int)l : testi::INGLESE; }
@@ -212,7 +221,7 @@ inline void salva() {
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"UIVetroComposto", v.uiVetroComposto); scriviDword(L"UIPannelliDock", v.uiPannelliDock); scriviDword(L"UIImpostazioniCentro", v.uiImpostazioniCentro); scriviDword(L"UILineeFinestre", v.uiLineeFinestre); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"UIVetroComposto", v.uiVetroComposto); scriviDword(L"UIPannelliDock", v.uiPannelliDock); scriviDword(L"UIImpostazioniCentro", v.uiImpostazioniCentro); scriviDword(L"UILineeFinestre", v.uiLineeFinestre); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"DockGitHub", v.dockGitHub); scriviDword(L"GitHubTab", (DWORD)v.githubTab); scriviDword(L"GitHubIntervallo", (DWORD)v.githubIntervallo); scriviDword(L"GitHubAnim", v.githubAnim); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -244,6 +253,8 @@ public:
     std::function<void()> apriCartellaHookAI;
     std::function<void()> apriGHub;
     std::function<void()> apriAShark;
+    std::function<github::Riepilogo()> githubStato;
+    std::function<void()> githubAggiorna;
     std::function<bool(const std::wstring&, wplugin::Widget&)> dettagliWPlugin;
     std::function<void(const std::wstring&, const std::wstring&, bool)> impostaConfigWPluginBool;
     std::function<void(const std::wstring&, const std::wstring&, const std::wstring&)> impostaConfigWPluginStr;
@@ -628,6 +639,8 @@ private:
          L"Widget nel dock per batteria e stato dei dispositivi Logitech G HUB", L"Dock widget for Logitech G HUB battery levels and connected gear", &Valori::dockLogi, S_WIDGET},
         {L"Attack Shark", L"Attack Shark",
          L"Widget nel dock per batteria e stato dei dispositivi Attack Shark", L"Dock widget for Attack Shark wireless and wired gear status", &Valori::dockAShark, S_WIDGET},
+        {L"GitHub", L"GitHub",
+         L"Widget nel dock per PR, GitHub Actions, notifiche e Pulse", L"Dock widget for PRs, GitHub Actions, notifications and Pulse", &Valori::dockGitHub, S_WIDGET},
         {L"Finestre di gelatina", L"Jelly windows",
          L"Le finestre si deformano mentre le trascini", L"Windows wobble while you drag them", &Valori::gelatina, S_ANIMAZIONI},
         {L"Avvia con Windows", L"Start with Windows",
@@ -752,7 +765,23 @@ private:
                          Z_W_LOGI_ANIM = 908, Z_W_LOGI_GHUB = 909, Z_W_WPLUG_CARTELLA = 910, Z_W_WPLUG_JSON = 911,
                          Z_W_LOGI_GLOW = 912,
                          Z_W_APRI_WPLUG = 920, Z_W_AI_NASCONDI_CLI = 955, Z_W_CFG_TOGGLE = 960, Z_W_CFG_OPT = 1000, Z_W_CFG_SLIDER = 1160,
-                         Z_W_APRI_ASHARK = 1200, Z_W_ASHARK_ANIM = 1201, Z_W_ASHARK_APP = 1202, Z_W_ASHARK_GLOW = 1210;
+                         Z_W_APRI_ASHARK = 1200, Z_W_ASHARK_ANIM = 1201, Z_W_ASHARK_APP = 1202, Z_W_ASHARK_GLOW = 1210,
+                         Z_W_APRI_GITHUB = 1230, Z_W_GITHUB_ANIM = 1231, Z_W_GITHUB_PAT_INCOLLA = 1232, Z_W_GITHUB_PAT_RIMUOVI = 1233,
+                         Z_W_GITHUB_TAB = 1240, Z_W_GITHUB_INT = 1250;
+    static constexpr int GITHUB_INTERVALLI[] = {60, 90, 120, 180, 300};
+    static constexpr int N_GITHUB_INTERVALLI = (int)(sizeof(GITHUB_INTERVALLI) / sizeof(GITHUB_INTERVALLI[0]));
+    static std::wstring leggiAppuntiTesto() {
+        std::wstring res;
+        if (!OpenClipboard(nullptr)) return res;
+        if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+            if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) {
+                res = p;
+                GlobalUnlock(h);
+            }
+        }
+        CloseClipboard();
+        return github::detail::trimWide(res);
+    }
     struct GlowSwatch { DWORD rgb; const wchar_t* nome; };
     static constexpr GlowSwatch LOGI_GLOW_PALETTE[] = {
         {0x000000, L"Auto"},
@@ -972,6 +1001,7 @@ private:
         if (id == Z_W_APRI_AI) { apriPaginaWidget(L"ai"); return; }
         if (id == Z_W_APRI_LOGI) { apriPaginaWidget(L"logitech"); return; }
         if (id == Z_W_APRI_ASHARK) { apriPaginaWidget(L"attackshark"); return; }
+        if (id == Z_W_APRI_GITHUB) { apriPaginaWidget(L"github"); return; }
         if (id >= Z_W_APRI_WPLUG && id < Z_W_APRI_WPLUG + 30) {
             const auto wp = elencoWPlugin ? elencoWPlugin() : std::vector<std::pair<std::wstring, std::pair<std::wstring, bool>>>{};
             const size_t k = (size_t)(id - Z_W_APRI_WPLUG);
@@ -989,6 +1019,10 @@ private:
                 if (cambiato) cambiato();
             } else if (widgetAperto == L"attackshark") {
                 valori().dockAShark = !valori().dockAShark;
+                salva();
+                if (cambiato) cambiato();
+            } else if (widgetAperto == L"github") {
+                valori().dockGitHub = !valori().dockGitHub;
                 salva();
                 if (cambiato) cambiato();
             } else if (widgetAperto.rfind(L"wplugin:", 0) == 0) {
@@ -1068,6 +1102,47 @@ private:
         }
         if (id == Z_W_ASHARK_APP) {
             if (apriAShark) apriAShark();
+            return;
+        }
+        if (id == Z_W_GITHUB_ANIM) {
+            valori().githubAnim = !valori().githubAnim;
+            salva();
+            if (cambiato) cambiato();
+            vetro::battito(v.fin, 1);
+            disegna();
+            return;
+        }
+        if (id >= Z_W_GITHUB_TAB && id < Z_W_GITHUB_TAB + 4) {
+            valori().githubTab = id - Z_W_GITHUB_TAB;
+            salva();
+            if (cambiato) cambiato();
+            vetro::battito(v.fin, 1);
+            disegna();
+            return;
+        }
+        if (id >= Z_W_GITHUB_INT && id < Z_W_GITHUB_INT + N_GITHUB_INTERVALLI) {
+            valori().githubIntervallo = GITHUB_INTERVALLI[id - Z_W_GITHUB_INT];
+            salva();
+            if (cambiato) cambiato();
+            vetro::battito(v.fin, 1);
+            disegna();
+            return;
+        }
+        if (id == Z_W_GITHUB_PAT_INCOLLA) {
+            const std::wstring tok = leggiAppuntiTesto();
+            if (!tok.empty()) {
+                github::salvaTokenPAT(tok);
+                if (githubAggiorna) githubAggiorna();
+                vetro::battito(v.fin, 1);
+            }
+            disegna();
+            return;
+        }
+        if (id == Z_W_GITHUB_PAT_RIMUOVI) {
+            github::rimuoviTokenPAT();
+            if (githubAggiorna) githubAggiorna();
+            vetro::battito(v.fin, 1);
+            disegna();
             return;
         }
         if (id == Z_W_WPLUG_CARTELLA) {
@@ -1366,7 +1441,7 @@ private:
         wplugin::Widget wpSub;
         bool widgetSubAperto = false;
         if (sezione == S_WIDGET && !widgetAperto.empty()) {
-            if (widgetAperto == L"ai" || widgetAperto == L"logitech" || widgetAperto == L"attackshark") {
+            if (widgetAperto == L"ai" || widgetAperto == L"logitech" || widgetAperto == L"attackshark" || widgetAperto == L"github") {
                 widgetSubAperto = true;
             } else if (widgetAperto.rfind(L"wplugin:", 0) == 0) {
                 const std::wstring wid = widgetAperto.substr(8);
@@ -1396,6 +1471,9 @@ private:
             } else if (widgetAperto == L"attackshark") {
                 subTit = L"Attack Shark";
                 subSotto = testi::t(L"Dispositivi Attack Shark nel dock", L"Attack Shark devices in the dock");
+            } else if (widgetAperto == L"github") {
+                subTit = L"GitHub";
+                subSotto = testi::t(L"PR, GitHub Actions, notifiche e Pulse nel dock", L"PRs, GitHub Actions, notifications and Pulse in the dock");
             } else {
                 subTit = wpSub.nome;
                 subSotto = !wpSub.sottotitolo.empty() ? wpSub.sottotitolo : (wpSub.id + L".json");
@@ -1577,7 +1655,8 @@ private:
                 if (sezione == S_WIDGET) {
                     const int openId = (voci[i].campo == &Valori::dockAI) ? Z_W_APRI_AI
                                      : (voci[i].campo == &Valori::dockLogi) ? Z_W_APRI_LOGI
-                                     : (voci[i].campo == &Valori::dockAShark) ? Z_W_APRI_ASHARK : -1;
+                                     : (voci[i].campo == &Valori::dockAShark) ? Z_W_APRI_ASHARK
+                                     : (voci[i].campo == &Valori::dockGitHub) ? Z_W_APRI_GITHUB : -1;
                     const float toggleL = r.right - 66 * d;
                     if (openId >= 0) aggiungiZona({r.left, r.top, toggleL, r.bottom}, openId);
                     aggiungiZona({openId >= 0 ? toggleL : r.left, r.top, r.right, r.bottom}, (int)i);
@@ -2013,6 +2092,83 @@ private:
                 rigaConPulsante(Z_W_ASHARK_APP, L"Attack Shark Software",
                                 testi::t(L"Avvia Attack Shark Software o apri il sito web", L"Launch Attack Shark Software or open website"),
                                 testi::t(L"Apri Attack Shark Software", L"Open Attack Shark Software"), false);
+            } else if (widgetAperto == L"github") {
+                rigaLevetta(Z_W_MOSTRA_DOCK, testi::t(L"Mostra nel dock", L"Show in dock"),
+                            testi::t(L"Aggiunge il widget GitHub Pulse al dock", L"Add the GitHub Pulse widget to the dock"), animCampo(&Valori::dockGitHub));
+                auto rigaSceltaPill = [&](const std::wstring& tit, const std::wstring& sub, int baseId, const std::vector<std::wstring>& opzioni, int attivoIdx) {
+                    const D2D1_RECT_F ra = {L, y, R, y + 64 * d};
+                    riquadro(ra, false);
+                    v.testo(tit, fVoce, {ra.left + 16 * d, ra.top + 10 * d, ra.left + 168 * d, ra.top + 32 * d}, inkS);
+                    v.testo(sub, fSotto, {ra.left + 16 * d, ra.top + 32 * d, ra.left + 168 * d, ra.top + 54 * d}, tenueS);
+                    const float x0 = ra.left + 176 * d, larg = ra.right - 16 * d - x0, h = 34 * d, yl = ra.top + 15 * d;
+                    v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f * (float)e) : D2D1::ColorF(0, 0, 0, 0.06f * (float)e));
+                    v.rt->FillRoundedRectangle({{x0, yl, x0 + larg, yl + h}, h / 2, h / 2}, v.pen);
+                    const int nOpt = (int)opzioni.size();
+                    for (int j = 0; j < nOpt; j++) {
+                        const int zid = baseId + j;
+                        const D2D1_RECT_F rOpt = {x0 + larg * j / nOpt + 3 * d, yl + 3 * d, x0 + larg * (j + 1) / nOpt - 3 * d, yl + h - 3 * d};
+                        aggiungiZona(rOpt, zid);
+                        if (j == attivoIdx) {
+                            v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.22f * (float)e) : D2D1::ColorF(1, 1, 1, 0.95f * (float)e));
+                            v.rt->FillRoundedRectangle({rOpt, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                        } else if (sopra == zid) {
+                            v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
+                            v.rt->FillRoundedRectangle({rOpt, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                        }
+                        v.testo(opzioni[(size_t)j], fCentro, rOpt, inkS);
+                    }
+                    y += 70 * d;
+                };
+                rigaSceltaPill(testi::t(L"Scheda predefinita", L"Default tab"),
+                               testi::t(L"Vista iniziale del pannello", L"Initial flyout view"),
+                               Z_W_GITHUB_TAB, {L"Triage", L"Actions", L"Inbox", L"Pulse"},
+                               std::clamp(valori().githubTab, 0, 3));
+                int intIdx = 1;
+                for (int j = 0; j < N_GITHUB_INTERVALLI; j++) {
+                    if (GITHUB_INTERVALLI[j] == valori().githubIntervallo) { intIdx = j; break; }
+                }
+                rigaSceltaPill(testi::t(L"Aggiornamento", L"Refresh interval"),
+                               testi::t(L"Frequenza di polling API", L"API polling frequency"),
+                               Z_W_GITHUB_INT, {L"60s", L"90s", L"120s", L"180s", L"300s"}, intIdx);
+                rigaLevetta(Z_W_GITHUB_ANIM, testi::t(L"Animazioni icona", L"Icon animations"),
+                            testi::t(L"Arco rotante per CI in corso e bordo pulsante su CI fallite",
+                                     L"Spinning arc for running CI and pulsing rim on failed CI"),
+                            valori().githubAnim ? 1.0f : 0.0f);
+                {
+                    const github::Riepilogo gh = githubStato ? githubStato() : github::Riepilogo{};
+                    const bool patSalvato = github::haTokenPAT();
+                    github::SorgenteAuth src = gh.sorgenteAuth;
+                    if (src == github::SorgenteAuth::Nessuna && patSalvato) src = github::SorgenteAuth::ManualePAT;
+                    const wchar_t* srcLabel = L"Nessuna";
+                    switch (src) {
+                        case github::SorgenteAuth::ManualePAT:
+                            srcLabel = testi::t(L"ManualePAT (PAT salvato con DPAPI)", L"ManualePAT (DPAPI-protected PAT)");
+                            break;
+                        case github::SorgenteAuth::CredManager:
+                            srcLabel = testi::t(L"CredManager (Windows Credential Manager)", L"CredManager (Windows Credential Manager)");
+                            break;
+                        case github::SorgenteAuth::GhCli:
+                            srcLabel = testi::t(L"GhCli (gh auth token)", L"GhCli (gh auth token)");
+                            break;
+                        case github::SorgenteAuth::SoloUtente:
+                            srcLabel = testi::t(L"SoloUtente (solo dati pubblici)", L"SoloUtente (public data only)");
+                            break;
+                        case github::SorgenteAuth::Nessuna:
+                        default:
+                            srcLabel = testi::t(L"Nessuna (incolla un PAT o accedi con gh)", L"Nessuna (paste a PAT or sign in with gh)");
+                            break;
+                    }
+                    std::wstring authSub = srcLabel;
+                    if (!gh.utente.empty()) authSub = L"@" + gh.utente + L" \u00b7 " + authSub;
+                    rigaConPulsante(Z_W_GITHUB_PAT_INCOLLA, testi::t(L"Autenticazione", L"Auth status"),
+                                    authSub,
+                                    testi::t(L"Incolla PAT", L"Paste PAT"), !patSalvato && src == github::SorgenteAuth::Nessuna);
+                    if (patSalvato) {
+                        rigaConPulsante(Z_W_GITHUB_PAT_RIMUOVI, testi::t(L"Token PAT salvato", L"Saved PAT token"),
+                                        testi::t(L"Rimuovi il token personale cifrato dal registro", L"Remove the encrypted personal access token from registry"),
+                                        testi::t(L"Rimuovi PAT", L"Clear PAT"), false);
+                    }
+                }
             } else {
                 rigaLevetta(Z_W_MOSTRA_DOCK, testi::t(L"Mostra nel dock", L"Show in dock"),
                             testi::t(L"Mostra questo widget personalizzato nel dock", L"Show this custom widget in the dock"),
