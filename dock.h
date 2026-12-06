@@ -1023,6 +1023,8 @@ public:
         if (si == mostraGitHub) return;
         mostraGitHub = si;
         if (!si) {
+            usa(0);
+            if (pannelloTipo == P_GITHUB) chiudiPannello();
             ghMon.ferma();
         } else if (icone) {
             ghMon.avvia(icone, WM_GITHUB_AGGIORNATO);
@@ -1039,6 +1041,9 @@ public:
         if (si == githubAnim) return;
         githubAnim = si;
         dirty = true;
+    }
+    void impostaGitHubTabDefault(int tab) {
+        ghTabDefault = std::clamp(tab, 0, 3);
     }
     github::Riepilogo githubStatoIstantanea() const { return ghStato; }
     void aggiornaGitHubOra() { ghMon.aggiornaOra(); }
@@ -3326,10 +3331,11 @@ private:
             const bool logiAttivo = v.avvio == AVVIO_LOGI && schedaAperta(P_LOGI);
             const bool aSharkAttivo = v.avvio == AVVIO_ASHARK && schedaAperta(P_ASHARK);
             const bool wplugAttivo = eWPlugin(v.avvio) && schedaAperta(P_WPLUGIN) && wplugIdAperto == idWPlugin(v.avvio);
+            const bool ghAttivo = v.avvio == AVVIO_GITHUB && schedaAperta(P_GITHUB);
             const bool ctrlAttivo = v.avvio == AVVIO_CONTROLLO &&
                 ((pannelloTipo != P_NESSUNO && !pChiusura && !ePannelloWidget(pannelloTipo)) ||
                  (altra.pannelloTipo != P_NESSUNO && !altra.pChiusura && !ePannelloWidget(altra.pannelloTipo)));
-            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
+            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || ghAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
                 pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.85f * sc) : D2D1::ColorF(0, 0, 0, 0.62f * sc));
                 if (uiLineeFinestre) {
                     const int linee = (int)std::clamp<size_t>(v.finestre.size(), 1, 3);
