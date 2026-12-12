@@ -4658,7 +4658,9 @@ static void suAggiorna(WPARAM w, LPARAM l) {
         logf("aggiornamenti: avviso per la %ls (questa %ls)", v.testo.c_str(), gAggVersione.c_str());
         gAggAvviso.mostra(v, gAggVersione);
     } else if (w == 2) gAggAvviso.avanzamento(l / 1000.0);
-    else if (w == 3) { gAggAvviso.fatto(); SetTimer(gMessaggi, 22, 900, nullptr); }   // (si legge "Riavvio...", poi si riavvia)
+    // installata: l'avviso offre "Riavvia ora" (gAggAvviso.riavvia). Prima FluidWin si riavviava da solo dopo 0,9 s, e
+    // scaricare, sostituire e avviare un exe nuovo tutto di fila e' cio' che Bitdefender ha bloccato (issue #63)
+    else if (w == 3) gAggAvviso.fatto();
     else if (w == 4) { std::wstring e; { std::lock_guard<std::mutex> g(gAggLock); e = gAggErrore; } gAggAvviso.errore(e); }
 }
 
@@ -4878,7 +4880,6 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (w == 24) { affiancaPasso(); return 0; }   // trascinamento: casella sotto il mouse e anteprima
             if (w == 25) { staccaPasso(); return 0; }     // stacco dall'ingrandita trascinata dalla barra
             if (w == 21) { KillTimer(h, 21); if (impostazioni::valori().aggiornamenti) controllaAggiornamenti(); return 0; }
-            if (w == 22) { KillTimer(h, 22); gAggAvviso.nascondi(); SetTimer(h, 23, 260, nullptr); return 0; }   // (esce animato, poi il riavvio)
             if (w == 23) { KillTimer(h, 23); if (gAggProva) logf("aggiornamenti: prova, niente riavvio"); else riavvia("aggiornamento installato"); return 0; }
             if (w == TIMER_ALT_TAB) {
                 // Alt ancora premuto: compare la panoramica. Se quella di prima si sta ancora chiudendo, si riprova tra poco
@@ -5595,6 +5596,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gAggProva = gLog && !versioneFinta.empty();
     gAggVersione = gAggProva ? versioneFinta : aggiorna::dettagli::versioneDi(aggiorna::dettagli::exeInUso());
     gAggAvviso.scarica = scaricaAggiornamento;
+    gAggAvviso.riavvia = [] { SetTimer(gMessaggi, 23, 260, nullptr); };   // (l'avviso esce animato, poi il riavvio)
     SetTimer(gMessaggi, 21, 15000, nullptr);
 
     if (gDockOk) {

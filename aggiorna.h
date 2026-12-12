@@ -1,12 +1,16 @@
 // Aggiornamenti su richiesta. All'avvio (se l'opzione e' accesa) un thread chiede a GitHub l'ultima versione
 // pubblicata (API pubblica delle release, nessun dato dell'utente); se e' piu' nuova di questa compare un avviso di vetro
-// in alto a destra con "Scarica". Solo con quel clic si scarica lo zip della release, si controllano misura e impronta
-// SHA-256 pubblicate da GitHub, si estrae FluidWin.exe (tar.exe di Windows), se ne controlla la versione, si mette al
-// posto di quello in uso (rinominato: Windows lo permette anche mentre gira) e FluidWin si riavvia. Al prossimo avvio
-// il vecchio si cancella. Se un passo non riesce, il file in uso resta quello di prima e l'avviso offre la pagina della
-// release.
+// in alto a destra con "Scarica". Solo con quel clic si scarica l'allegato FluidWin.exe della release, si controllano
+// misura e impronta SHA-256 pubblicate da GitHub e la versione, si mette al posto di quello in uso (rinominato: Windows
+// lo permette anche mentre gira) e l'avviso offre "Riavvia ora": FluidWin si riavvia solo con quel clic, altrimenti la
+// versione nuova parte al prossimo avvio. Al prossimo avvio il vecchio si cancella. Se un passo non riesce, il file in
+// uso resta quello di prima e l'avviso offre la pagina della release.
+// Issue #63: Bitdefender (Advanced Threat Defense) ha bloccato come malware la 1.6.1 appena installata da qui. Fino
+// alla 1.6.1 l'aggiornamento scaricava lo zip, lanciava tar.exe per estrarne un exe, nascondeva l'exe vecchio e
+// avviava subito il nuovo: la catena tipica di chi scarica ed esegue codice. Ora niente tar.exe (si scarica l'exe
+// stesso), niente file nascosti, e l'exe nuovo parte solo quando lo chiede l'utente.
 // Fonti accettate: solo api.github.com per il controllo e solo gli allegati delle release di clooudfn/FluidWin
-// (https://github.com/clooudfn/FluidWin/releases/download/...) per lo zip. Senza impronta pubblicata non si installa.
+// (https://github.com/clooudfn/FluidWin/releases/download/...) per l'exe. Senza impronta pubblicata non si installa.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -25,12 +29,11 @@
 #include <atomic>
 #include "vetro.h"
 #include "testi.h"
-#include "cursori.h"
 
 namespace aggiorna {
 
 inline const wchar_t* REPO = L"/repos/clooudfn/FluidWin/releases/latest";
-inline const char* PREFISSO_ZIP = "https://github.com/clooudfn/FluidWin/releases/download/";
+inline const char* PREFISSO = "https://github.com/clooudfn/FluidWin/releases/download/";
 
 // FluidWin si chiude: i thread smettono al prossimo passo (vedi dettagli::fermato)
 namespace dettagli { inline std::atomic<bool>& fermato(); }
@@ -39,7 +42,7 @@ inline void ferma() { dettagli::fermato() = true; }
 struct Versione {
     std::wstring testo;        // "1.2.3"
     std::wstring pagina;       // pagina della release (per scaricarla a mano)
-    std::string zip;           // indirizzo dello zip (solo PREFISSO_ZIP)
+    std::string exe;           // indirizzo dell'allegato FluidWin.exe (solo PREFISSO)
     unsigned long long misura = 0;
     std::string sha256;        // 64 cifre esadecimali minuscole
 };
@@ -248,20 +251,21 @@ inline bool leggiRelease(const std::string& j, Versione& v) {
     stringa(j, campo(j, rel, "html_url"), pagina);
     v.testo = daUtf8(tag); if (!v.testo.empty() && (v.testo[0] == L'v' || v.testo[0] == L'V')) v.testo.erase(0, 1);
     v.pagina = pagina.rfind("https://github.com/clooudfn/FluidWin/", 0) == 0 ? daUtf8(pagina) : L"https://github.com/clooudfn/FluidWin/releases/latest";
-    // allegato: il primo .zip il cui nome comincia con FluidWin (FluidWin-1.2.3.zip), oggetto per oggetto dell'array
+    // allegato: quello che si chiama FluidWin.exe, oggetto per oggetto dell'array. Lo zip (per chi scarica a mano) non
+    // si usa piu': estrarlo chiedeva tar.exe (issue #63, in cima)
     size_t a = campo(j, rel, "assets");
     if (a != NIENTE && j[a] == '[') {
         for (a = spazi(j, a + 1); a < j.size() && j[a] == '{';) {
             std::string nome; stringa(j, campo(j, a, "name"), nome);
             std::string basso = nome; for (auto& c : basso) c = (char)tolower((unsigned char)c);
-            if (basso.rfind("fluidwin", 0) == 0 && basso.size() > 4 && basso.compare(basso.size() - 4, 4, ".zip") == 0) {
+            if (basso == "fluidwin.exe") {
                 const size_t pm = campo(j, a, "size");
                 if (pm != NIENTE && j[pm] >= '0' && j[pm] <= '9') v.misura = strtoull(j.c_str() + pm, nullptr, 10);
                 std::string dig, url;
                 stringa(j, campo(j, a, "digest"), dig);
                 stringa(j, campo(j, a, "browser_download_url"), url);
                 if (dig.rfind("sha256:", 0) == 0 && dig.size() == 71) { v.sha256 = dig.substr(7); for (auto& c : v.sha256) c = (char)tolower((unsigned char)c); }
-                if (url.rfind(PREFISSO_ZIP, 0) == 0 && url.find("..") == std::string::npos) v.zip = url;
+                if (url.rfind(PREFISSO, 0) == 0 && url.find("..") == std::string::npos) v.exe = url;
                 break;
             }
             a = dopoValore(j, a);
@@ -270,7 +274,7 @@ inline bool leggiRelease(const std::string& j, Versione& v) {
             if (a < j.size() && j[a] == ',') a = spazi(j, a + 1); else break;
         }
     }
-    scrivi("aggiornamenti: ultima pubblicata %ls (zip %s, %llu byte, impronta %s)", v.testo.c_str(), v.zip.empty() ? "assente" : "ok", v.misura, v.sha256.empty() ? "assente" : "ok");
+    scrivi("aggiornamenti: ultima pubblicata %ls (exe %s, %llu byte, impronta %s)", v.testo.c_str(), v.exe.empty() ? "assente" : "ok", v.misura, v.sha256.empty() ? "assente" : "ok");
     return true;
 }
 
@@ -288,49 +292,23 @@ inline bool ultima(Versione& v) {
 // l'exe in uso non si tocca)
 inline bool installa(const Versione& v, std::wstring& perche, const std::function<void(double)>& avanzamento, bool soloProva = false) {
     using namespace dettagli;
-    if (v.zip.empty() || v.sha256.size() != 64 || !v.misura || v.misura > (64ull << 20)) {
+    if (v.exe.empty() || v.sha256.size() != 64 || !v.misura || v.misura > (64ull << 20)) {
         perche = testi::t(L"Questa versione non ha un pacchetto verificabile", L"This version has no verifiable package"); return false;
     }
-    // https://github.com/<percorso>
-    const std::wstring url = daUtf8(v.zip), percorso = url.substr(std::wstring(L"https://github.com").size());
-    Http h; std::string zip;
+    // https://github.com/<percorso>. L'exe resta in memoria finche' non e' controllato: sul disco va solo accanto a
+    // quello in uso (stesso disco: si rinomina), niente zip temporaneo e niente tar.exe (issue #63)
+    const std::wstring url = daUtf8(v.exe), percorso = url.substr(std::wstring(L"https://github.com").size());
+    Http h; std::string exe;
     if (!h.apri(L"github.com", percorso, L"application/octet-stream") ||
-        !h.leggi(zip, (size_t)v.misura, [&](size_t n) { if (avanzamento) avanzamento((double)n / v.misura); return true; })) {
-        perche = testi::t(L"Scaricamento non riuscito", L"Download failed"); scrivi("aggiornamenti: scaricamento non riuscito (%zu byte)", zip.size()); return false;
+        !h.leggi(exe, (size_t)v.misura, [&](size_t n) { if (avanzamento) avanzamento((double)n / v.misura); return true; })) {
+        perche = testi::t(L"Scaricamento non riuscito", L"Download failed"); scrivi("aggiornamenti: scaricamento non riuscito (%zu byte)", exe.size()); return false;
     }
-    if (zip.size() != v.misura || sha256(zip) != v.sha256) {
+    if (exe.size() != v.misura || sha256(exe) != v.sha256) {
         perche = testi::t(L"Il file scaricato non corrisponde a quello pubblicato", L"The downloaded file doesn't match the published one");
-        scrivi("aggiornamenti: impronta o misura diverse (%zu byte), niente installazione", zip.size()); return false;
+        scrivi("aggiornamenti: impronta o misura diverse (%zu byte), niente installazione", exe.size()); return false;
     }
-    // lo zip in %LOCALAPPDATA%\FluidWin\Aggiornamento, l'exe nuovo accanto a quello in uso (stesso disco: si rinomina)
-    wchar_t la[MAX_PATH] = L""; GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
-    const std::wstring cartella = std::wstring(la) + L"\\FluidWin\\Aggiornamento";
-    CreateDirectoryW((std::wstring(la) + L"\\FluidWin").c_str(), nullptr); CreateDirectoryW(cartella.c_str(), nullptr);
-    const std::wstring fileZip = cartella + L"\\FluidWin.zip";
-    if (!la[0] || !scriviFile(fileZip, zip)) { perche = testi::t(L"Impossibile salvare il file scaricato", L"Couldn't save the download"); return false; }
-    if (fermato()) { DeleteFileW(fileZip.c_str()); return false; }
-    // Lo zip sul disco riaperto senza permettere ad altri di scriverlo, riletto e confrontato con i byte verificati
-    // (SHA-256), e tenuto aperto cosi' finche' tar lo estrae: prima tar riapriva un percorso fisso, e un altro
-    // processo poteva cambiarlo fra la verifica e l'estrazione (R20261121-002419-S3)
-    const HANDLE blocco = CreateFileW(fileZip.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    bool uguale = false;
-    if (blocco != INVALID_HANDLE_VALUE) {
-        std::string letto(zip.size(), '\0'); DWORD n = 0; size_t fatto = 0;
-        while (fatto < letto.size() && ReadFile(blocco, letto.data() + fatto, (DWORD)std::min<size_t>(letto.size() - fatto, 1u << 20), &n, nullptr) && n) fatto += n;
-        LARGE_INTEGER dim{}; GetFileSizeEx(blocco, &dim);
-        uguale = fatto == zip.size() && (ULONGLONG)dim.QuadPart == zip.size() && letto == zip;
-    }
-    if (!uguale) {
-        if (blocco != INVALID_HANDLE_VALUE) CloseHandle(blocco);
-        DeleteFileW(fileZip.c_str());
-        perche = testi::t(L"Il file scaricato e' cambiato sul disco", L"The downloaded file changed on disk");
-        scrivi("aggiornamenti: zip sul disco diverso da quello verificato, niente installazione"); return false;
-    }
-    std::string exe;
-    const bool estratto = cursori::tar(L"-xOf \"" + fileZip + L"\" FluidWin.exe", exe, 30000, 64u << 20);
-    CloseHandle(blocco);
-    DeleteFileW(fileZip.c_str());
-    if (!estratto || exe.size() < 4096 || exe[0] != 'M' || exe[1] != 'Z') { perche = testi::t(L"Nel pacchetto manca FluidWin.exe", L"FluidWin.exe is missing from the package"); return false; }
+    if (exe.size() < 4096 || exe[0] != 'M' || exe[1] != 'Z') { perche = testi::t(L"Il file scaricato non \u00e8 FluidWin.exe", L"The downloaded file isn't FluidWin.exe"); return false; }
+    if (fermato()) return false;
     const std::wstring inUso = exeInUso(), nuovo = inUso + L".nuovo", vecchio = inUso + L".vecchio";
     if (!scriviFile(nuovo, exe)) {
         perche = testi::t(L"Non posso scrivere nella cartella di FluidWin (serve l'amministratore?)", L"Can't write to FluidWin's folder (administrator needed?)");
@@ -360,8 +338,9 @@ inline bool installa(const Versione& v, std::wstring& perche, const std::functio
         }
         return false;
     }
-    SetFileAttributesW(vecchio.c_str(), FILE_ATTRIBUTE_HIDDEN);
-    scrivi("aggiornamenti: installata la %ls (%zu byte), al riavvio", v.testo.c_str(), exe.size());
+    // (il .vecchio resta visibile: nascondere un proprio eseguibile e' un comportamento da malware, issue #63; lo toglie
+    // pulisci al prossimo avvio)
+    scrivi("aggiornamenti: installata la %ls (%zu byte), parte al riavvio", v.testo.c_str(), exe.size());
     return true;
 }
 
@@ -398,6 +377,7 @@ class Avviso {
 public:
     std::function<void()> scarica;       // clic su "Scarica"
     std::function<void()> chiuso;        // "Piu' tardi" o "Chiudi"
+    std::function<void()> riavvia;       // "Riavvia ora": installata, FluidWin si riavvia solo con questo clic (issue #63)
 
     enum Stato { PRONTO, SCARICA, ERRORE, FATTO };
 
@@ -457,6 +437,7 @@ public:
                 if (s == 0) { nascondi(); if (chiuso) chiuso(); }                         // piu' tardi / chiudi
                 else if (stato == PRONTO) { avanz = barra = 0; cambia(SCARICA); if (scarica) scarica(); }
                 else if (stato == ERRORE) { ShellExecuteW(nullptr, L"open", v.pagina.c_str(), nullptr, nullptr, SW_SHOWNORMAL); nascondi(); if (chiuso) chiuso(); }
+                else if (stato == FATTO) { nascondi(); if (riavvia) riavvia(); }
                 return true;
             }
             case WM_PAINT: disegna(); return true;
@@ -514,14 +495,14 @@ private:
         if (!ancora) vetro::fermaBattito(fin.fin, 1);
     }
 
-    // tasti: 0 a sinistra (Piu' tardi / Chiudi), 1 a destra (Scarica / Apri la pagina)
+    // tasti: 0 a sinistra (Piu' tardi / Chiudi), 1 a destra (Scarica / Apri la pagina / Riavvia ora)
     D2D1_RECT_F tasto(int i) const {
         const float d = fin.dpi, W = (float)fin.W, H = (float)fin.H, l = 116 * d, a = 30 * d, m = 14 * d;
         const float x1 = i == 1 ? W - m : W - m - l - 8 * d;
         return {x1 - l, H - m - a, x1, H - m};
     }
     int zona(float x, float y) const {
-        if (stato == SCARICA || stato == FATTO || kStato < 1) return -1;
+        if (stato == SCARICA || kStato < 1) return -1;
         for (int i = 0; i < 2; i++) { const D2D1_RECT_F t = tasto(i); if (x >= t.left && x < t.right && y >= t.top && y < t.bottom) return i; }
         return -1;
     }
@@ -537,13 +518,13 @@ private:
         swprintf(t, 160, testi::t(L"È disponibile FluidWin %ls", L"FluidWin %ls is available"), v.testo.c_str());
         fin.testo(t, fTitolo, {m, 12 * d, W - m, 36 * d}, ink);
         std::wstring sotto;
-        if (stato == PRONTO) { swprintf(t, 160, testi::t(L"Hai la %ls. Si scarica da GitHub e FluidWin si riavvia.", L"You have %ls. It downloads from GitHub and FluidWin restarts."), ora.c_str()); sotto = t; }
+        if (stato == PRONTO) { swprintf(t, 160, testi::t(L"Hai la %ls. Si scarica da GitHub, poi scegli tu quando riavviare.", L"You have %ls. It downloads from GitHub, then you choose when to restart."), ora.c_str()); sotto = t; }
         else if (stato == SCARICA) { swprintf(t, 160, testi::t(L"Scaricamento… %d%%", L"Downloading… %d%%"), (int)std::lround(barra * 100)); sotto = t; }
-        else if (stato == FATTO) sotto = testi::t(L"Installata. Riavvio…", L"Installed. Restarting…");
+        else if (stato == FATTO) sotto = testi::t(L"Installata: parte al prossimo avvio di FluidWin.", L"Installed: it starts the next time FluidWin starts.");
         else sotto = perche;
         D2D1_COLOR_F cs = stato == ERRORE ? D2D1::ColorF(0.95f, 0.35f, 0.3f, 1) : tenue; cs.a *= ks;
         fin.testo(sotto, fTesto, {m, 38 * d + sale, W - m, 58 * d + sale}, cs);
-        if (stato == SCARICA || stato == FATTO) {   // barra: compare allargandosi dal centro, poi si riempie
+        if (stato == SCARICA) {   // barra: compare allargandosi dal centro, poi si riempie
             const float cx = W / 2, mezza = (W / 2 - m) * (0.6f + 0.4f * ks);
             const D2D1_RECT_F b = {cx - mezza, 76 * d, cx + mezza, 82 * d};
             fin.pen->SetColor(fin.scuro ? D2D1::ColorF(1, 1, 1, 0.15f * ks) : D2D1::ColorF(0, 0, 0, 0.1f * ks));
@@ -555,7 +536,8 @@ private:
             }
         } else {
             const wchar_t* nomi[2] = {stato == ERRORE ? testi::t(L"Chiudi", L"Close") : testi::t(L"Più tardi", L"Later"),
-                                      stato == ERRORE ? testi::t(L"Apri la pagina", L"Open the page") : testi::t(L"Scarica", L"Download")};
+                                      stato == ERRORE ? testi::t(L"Apri la pagina", L"Open the page")
+                                      : stato == FATTO ? testi::t(L"Riavvia ora", L"Restart now") : testi::t(L"Scarica", L"Download")};
             for (int i = 0; i < 2; i++) {
                 D2D1_RECT_F r = tasto(i);
                 r.top += sale; r.bottom += sale;
