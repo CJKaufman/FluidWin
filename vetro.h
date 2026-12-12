@@ -129,12 +129,16 @@ public:
         BOOL sc = scuro; DwmSetWindowAttribute(fin, 20, &sc, sizeof(sc));
     }
 
-    void posiziona(int x, int y, int w, int h, HWND dopo = HWND_TOPMOST, UINT extra = 0) {
+    void posiziona(int x, int y, int w, int h, HWND dopo = HWND_TOPMOST, UINT extra = 0) { posizionaScalata(x, y, w, h, w, h, dopo, extra); }
+
+    // Come posiziona, ma con una superficie di misura sua (sw x sh): Direct2D la stira sulla finestra. Per le finestre
+    // che cambiano misura a ogni passo: rifare la superficie ogni volta costa (vedi affianca::Anteprima)
+    void posizionaScalata(int x, int y, int w, int h, int sw, int sh, HWND dopo = HWND_TOPMOST, UINT extra = 0) {
         SetWindowPos(fin, dopo, x, y, w, h, SWP_NOACTIVATE | extra);
         const HMONITOR mon = MonitorFromWindow(fin, MONITOR_DEFAULTTONEAREST);
         dpi = dpiMonitor(mon);
-        if (w != W || h != H || !rt) {
-            W = w; H = h;
+        if (sw != W || sh != H || !rt) {
+            W = sw; H = sh;
             if (rt) static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(W, H));
             else creaRt();
         }

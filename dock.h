@@ -618,6 +618,7 @@ public:
     }
 
     // true se il dock deve disegnare il prossimo fotogramma (ingrandimento, rimbalzo, etichetta in movimento)
+    bool (*finestraInMano)() = nullptr;   // l'utente sta trascinando una finestra (vedi controllaFinestre)
     bool serveFotogramma() const { return attivo && !nascostoSchermoIntero && !perso && (dirty || inMovimento || pannelloDaDisegnare() || launcherDaDisegnare()); }
     HMONITOR monitorAttuale() const { return monitor; }   // (ritmo dei fotogrammi per schermo)
 
@@ -1007,6 +1008,10 @@ public:
         // app a schermo intero (vedi schermoIntero): giu' anche col dock fisso, che altrimenti coprirebbe il video
         if (appSchermoIntero) { n = true; if (!*perche) snprintf(perche, sizeof(perche), "app a schermo intero"); }
         if (!forza && n == vuoleNascondersi) return;
+        // Finestra trascinata dall'utente: il dock scende una volta e risale quando la si lascia (chi lascia richiama
+        // controllaFinestre). Prima entrava e usciva a ogni passaggio, e le due superfici in moto insieme portavano la
+        // gelatina da 144 a 95-109 fotogrammi sullo schermo di una scheda integrata
+        if (!forza && !n && finestraInMano && finestraInMano()) return;
         // il dock e' su e qualcosa lo tiene su (anteprime, menu, pannelli) o il mouse e' sulle icone: resta su come se
         // fosse risalito dal bordo, e scende quando il mouse se ne va (controllaBordo). Prima scendeva subito, sotto
         // il mouse o con le anteprime ancora aperte
@@ -2594,7 +2599,7 @@ private:
         } else bordoAltro = nullptr;
         float x = 0, ly = 0; logicoSchermo(pt, x, ly);   // (x lungo il bordo del dock, ly di traverso)
         const bool zonaDock = x >= zonaDockL - 10 * dpi && x <= zonaDockR + 10 * dpi;
-        if (sulBordo(pt, schermo) && PtInRect(&schermo, pt) && zonaDock) {
+        if (sulBordo(pt, schermo) && PtInRect(&schermo, pt) && zonaDock && !(tasti && finestraInMano && finestraInMano())) {
             // risalendo torna sopra a tutto (anche alle finestre "sempre in primo piano" ingrandite dopo di lui)
             if (!rivelato) {
                 rivelato = true; fuoriDal = -1; dirty = true; posizionaVetri();

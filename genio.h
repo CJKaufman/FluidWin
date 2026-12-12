@@ -233,6 +233,7 @@ public:
     // tiene le foto. Una finestra a cavallo la disegnano tutti e due, ognuno la sua parte: nessun passaggio da fare
     // mentre la si trascina. Con una scheda sola altri e' vuoto e non cambia niente
     std::vector<std::unique_ptr<Motore>> altri;
+    double disturboFino = 0;      // fino a qui (ritmo::adesso) altre animazioni di FluidWin rallentano: vedi contaFotogramma
     HMONITOR ritmoSu = nullptr;   // lo schermo dove si anima: la sua superficie da' il ritmo (Present che aspetta)
     bool unaSola = false;         // --genio-una-gpu: tutto sulla scheda predefinita, come prima (per confrontare)
     void (*registro)(const char*) = nullptr;
@@ -705,6 +706,9 @@ private:
     std::list<Copia> copie;            // le foto del principale, copiate su questa scheda (tengono viva l'originale)
     // confronto fra le due schede: 0 la scheda degli schermi, 1 quella predefinita in prova, 2 deciso
     int scelta = 0, lente = 0; bool daCambiare = false; double passoSua = 0;
+    // sulla scheda predefinita da quando, e dopo quanti secondi si riprova quella degli schermi (raddoppia ogni volta che
+    // la predefinita rivince): la scelta era fino al cambio di schermi, e un confronto sfortunato durava ore
+    double cambiataA = 0, riprovaDopo = 60;
     std::vector<double> passi;
     // quanto ci mette la scheda a finire un fotogramma: un evento dopo il Present, guardato all'inizio dei fotogrammi
     // dopo, senza mai aspettarlo. Serve dove si presenta senza attese (schermo piu' lento di quello di DWM): di solito
@@ -940,6 +944,9 @@ private:
             statoDa = t; statoN = 0; statoMax = 0;
         }
         if (!m || m->scelta == 2 || m->daCambiare) return;
+        // dock o anteprima in movimento: il tempo del fotogramma e' anche loro e non dice niente sulla scheda (sul PC con
+        // due schede il confronto fatto in quel momento aveva scelto quella sbagliata)
+        if (t < disturboFino) { m->fini.clear(); return; }
         m->passi.push_back(dt);
         if (m->passi.size() < 60) return;
         std::nth_element(m->passi.begin() + 10, m->passi.begin() + 35, m->passi.end());   // (i primi dieci: avvio)
@@ -959,19 +966,30 @@ private:
             m->passoSua = passo; m->daCambiare = true;
             scrivi("genio: %.1f ms a fotogramma sulla scheda degli schermi, si prova quella predefinita", passo * 1000);
         } else {
-            m->daCambiare = passo >= m->passoSua;   // (non meglio: si torna alla scheda degli schermi)
+            // (non nettamente meglio: si torna alla scheda degli schermi. Intel + NVIDIA senza MUX: 13 ms contro 38)
+            m->daCambiare = passo >= m->passoSua * 0.8;
             m->scelta = 2;
+            if (!m->daCambiare) m->riprovaDopo = std::min(m->riprovaDopo * 2, 3600.0);
             scrivi("genio: scheda predefinita %.1f ms, quella degli schermi %.1f ms: resta la %s", passo * 1000, m->passoSua * 1000, m->daCambiare ? "seconda" : "prima");
         }
     }
     // a overlay nascosto: cambio di scheda deciso da contaFotogramma
     void applicaScelta() {
         for (auto& m : altri) {
+            // sulla predefinita da un po' (scelta, o prova mai finita perche' i trascinamenti erano corti): si torna a
+            // quella degli schermi e il confronto ricomincia da capo
+            if (!m->daCambiare && m->scelta && m->dev != m->devSua && ritmo::adesso() - m->cambiataA > m->riprovaDopo) {
+                m->daCambiare = true; m->scelta = 3;
+                scrivi("genio: si riprova la scheda degli schermi");
+            }
             if (!m->daCambiare) continue;
             m->daCambiare = false;
             gpu::Condivisa g = gpu::condivisa();
-            if (m->scelta == 0) m->scelta = 1;
-            else { g.dev = m->devSua; g.ctx = nullptr; m->devSua->GetImmediateContext(&g.ctx); }
+            if (m->scelta == 0) { m->scelta = 1; m->cambiataA = ritmo::adesso(); }
+            else {
+                if (m->scelta == 3) { m->scelta = 0; m->lente = 0; }
+                g.dev = m->devSua; g.ctx = nullptr; m->devSua->GetImmediateContext(&g.ctx);
+            }
             const RECT r = m->area;
             m->distruggi();
             const bool ok = m->inizializza(istanza, &g, &r);

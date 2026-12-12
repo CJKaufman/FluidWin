@@ -3768,7 +3768,13 @@ static void gestisciEvento(DWORD ev, HWND h) {
         case EVENT_SYSTEM_MOVESIZESTART:
             suInizioSpostamento(h); affiancaInizio(h); break;
         case EVENT_SYSTEM_MOVESIZEEND:
-            suFineSpostamento(h); affiancaFine(h); break;   // (dopo: gelatina lasciata, preparaZoom ne prende il posto)
+        {
+            // (lasciata in una casella: la finestra deve ancora andarci, il dock si ricontrolla quando arriva)
+            const bool casella = h == gAffH && gAffZona != affianca::NESSUNA;
+            suFineSpostamento(h); affiancaFine(h);   // (dopo: gelatina lasciata, preparaZoom ne prende il posto)
+            if (gDockOk && !casella) gDock.controllaFinestre();   // (fermo durante il trascinamento)
+            break;
+        }
         case EVENT_SYSTEM_CAPTURESTART:  suCattura(h); break;
         case EVENT_SYSTEM_CAPTUREEND:    suFineCattura(h); break;
         case EVENT_SYSTEM_MINIMIZESTART:
@@ -4910,7 +4916,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
                 controllaAngolo();
                 if (!gChiusure.empty()) pulisciChiusure();
                 // fine di un trascinamento fatto dall'app: tasto sinistro rilasciato
-                if (gTrascinoApp && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { HWND f = gTrascinoApp; gTrascinoApp = nullptr; suFineSpostamento(f); }
+                if (gTrascinoApp && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { HWND f = gTrascinoApp; gTrascinoApp = nullptr; suFineSpostamento(f); if (gDockOk) gDock.controllaFinestre(); }
                 // fine del trascinamento di Windows mai arrivata (finestra chiusa, evento perso): dopo 2 s col tasto su si dimentica
                 static int suSenzaFine = 0;
                 suSenzaFine = gInSpostamento && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? suSenzaFine + 1 : 0;
@@ -5372,10 +5378,12 @@ static void unFotogramma() {
     // di ogni fotogramma era quello del principale: movimento a strappi irregolari (audit sul doppio schermo, P1)
     const HMONITOR mr = monitorDelRitmo();
     double perLento = 0;
-    const bool lento = ritmo::piuLento(mr, &perLento) && ritmo::aspettaVBlank(mr);
+    // Anche uno schermo piu' veloce del principale (144 Hz col principale a 60) vuole il suo: vedi ritmo::ritmoProprio
+    const bool lento = ritmo::ritmoProprio(mr, &perLento) && ritmo::aspettaVBlank(mr);
     static bool lentoPrima = false;
-    if (lento != lentoPrima) { lentoPrima = lento; logf("ritmo: %s", lento ? "schermo piu' lento di DWM, si aspetta il suo vblank" : "orologio di DWM"); if (lento) logf("ritmo: schermo a %.1f Hz, DWM a %.1f Hz", 1.0 / perLento, ritmo::periodoDwm() > 0 ? 1.0 / ritmo::periodoDwm() : 0.0); }
+    if (lento != lentoPrima) { lentoPrima = lento; logf("ritmo: %s", lento ? "schermo con un ritmo suo, si aspetta il suo vblank" : "orologio di DWM"); if (lento) logf("ritmo: schermo a %.1f Hz, DWM a %.1f Hz", 1.0 / perLento, ritmo::periodoDwm() > 0 ? 1.0 / ritmo::periodoDwm() : 0.0); }
     gGenio.intervallo = lento ? 0 : 1; gGenio.ritmoSu = mr;
+    if ((gDockOk && gDock.serveFotogramma()) || gAffAnteprima.inMoto) gGenio.disturboFino = ora() + 0.1;
     // istante del fotogramma: con lo schermo lento il suo prossimo vblank (appena passato quello atteso)
     double t = lento ? ora() + perLento : tempoProssimoFotogramma();
     // Lo stesso istante di quello appena disegnato (il ciclo e' tornato qui prima del vblank, perche' il Present(1) del
@@ -5519,6 +5527,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     };
     gDock.preparaChiusura = preparaChiusura;
     gDock.registro = [](const char* s) { logf("dock: %s", s); };
+    // (col tasto del mouse giu': se Windows perde la fine del trascinamento il dock non resta nascosto)
+    gDock.finestraInMano = [] { return (gInSpostamento || gTrascinoApp) && ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000); };
     if (gLog) notch::Notch::registroScaffale = [](const char* fase, unsigned long esito) { logf("scaffale: %s [0x%lx]", fase, esito); };
     if (gLog) notch::Notch::registro = [](const char* s) { logf("%s", s); };
     cursori::registro = [](const char* s) { logf("%s", s); };

@@ -178,6 +178,18 @@ inline bool piuLento(HMONITOR m, double* per = nullptr) {
     return pm > 0 && pd > 0 && pm > pd * 1.15;
 }
 
+// Lo schermo m vuole il suo ritmo (si aspetta il suo vblank e si presenta senza attese), non quello di DWM: e' piu'
+// lento dell'orologio di DWM, oppure piu' veloce dello schermo principale. Il secondo caso, misurato con il principale a
+// 60 Hz e l'altro a 144 (anche con una scheda sola): DWM dichiara 144, ma Present(1) aspetta il principale (16 ms a
+// fotogramma), e la gelatina sull'altro schermo si fermava a 60 invece di 144
+inline bool ritmoProprio(HMONITOR m, double* per = nullptr) {
+    if (piuLento(m, per)) return true;
+    const HMONITOR pr = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (m == pr) return false;
+    const double pm = periodo(m), pp = periodo(pr);
+    return pm > 0 && pp > pm * 1.15;
+}
+
 inline double adesso() {
     static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return (double)q.QuadPart; }();
     LARGE_INTEGER c; QueryPerformanceCounter(&c); return (double)c.QuadPart / f;

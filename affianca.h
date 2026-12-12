@@ -160,6 +160,7 @@ private:
     bool acceso = false, uscendo = false;
     RECT obj{};
     double x = 0, y = 0, w = 0, h = 0, vx = 0, vy = 0, vw = 0, vh = 0, k = 0, tPrec = 0;
+    int fw = 1, fh = 1;   // misura della finestra adesso (la superficie ha quella finale)
     HWND sottoDi = nullptr;
 
     bool crea() {
@@ -192,7 +193,11 @@ private:
         const double m = 8 * fin.dpi, s = uscendo ? (0.94 + 0.06 * k) : 1.0;
         const double cx = x + w / 2, cy = y + h / 2, ww = std::max(8.0, (w - 2 * m) * s), hh = std::max(8.0, (h - 2 * m) * s);
         // sotto la finestra trascinata (e sotto la gelatina, che sta nell'overlay di FluidWin)
-        fin.posiziona((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), (int)std::lround(ww), (int)std::lround(hh),
+        // superficie della misura finale, fissa per tutta l'animazione: prima si rifaceva a ogni passo, sul thread
+        // principale, mentre la gelatina si muoveva (PC con due schede: 60 messaggi lenti, in media 21 ms, fino a 59)
+        fw = (int)std::lround(ww); fh = (int)std::lround(hh);
+        fin.posizionaScalata((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), fw, fh,
+                      (int)std::lround(std::max(8.0, obj.right - obj.left - 2 * m)), (int)std::lround(std::max(8.0, obj.bottom - obj.top - 2 * m)),
                       sottoDi && IsWindow(sottoDi) ? sottoDi : HWND_TOPMOST, SWP_SHOWWINDOW);
         fin.alfa(k);
         disegna();
@@ -200,12 +205,16 @@ private:
     }
     void disegna() {
         if (!fin.inizia(0.6f)) return;
+        // si disegna in pixel della finestra: la scala compensa lo stiramento della superficie (vedi passo), cosi' bordo
+        // e angoli restano della misura giusta
+        const float w = (float)std::max(1, fw), h = (float)std::max(1, fh);
+        fin.rt->SetTransform(D2D1::Matrix3x2F::Scale(fin.W / w, fin.H / h));
         // un velo azzurro e un bordo chiaro sopra il vetro
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(0.35f, 0.6f, 1.0f, 0.16f) : D2D1::ColorF(0.1f, 0.45f, 1.0f, 0.12f));
-        fin.rt->FillRectangle({0, 0, (float)fin.W, (float)fin.H}, fin.pen);
+        fin.rt->FillRectangle({0, 0, w, h}, fin.pen);
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(1, 1, 1, 0.35f) : D2D1::ColorF(1, 1, 1, 0.7f));
         const float r = fin.raggio();
-        fin.rt->DrawRoundedRectangle({{1, 1, (float)fin.W - 1, (float)fin.H - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
+        fin.rt->DrawRoundedRectangle({{1, 1, w - 1, h - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
         fin.finisci();
     }
 };
