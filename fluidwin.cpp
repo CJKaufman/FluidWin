@@ -1871,7 +1871,7 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
                 o.raggio = raggioDi(g.hwnd);
                 elementi.push_back(o);
                 genio::Elemento e{img, v, v, 0, alfaFoto};
-                e.maglia = g.maglia.data(); e.colonne = GEL_C; e.righe = GEL_R; e.raggio = o.raggio;
+                e.maglia = g.maglia.data(); e.colonne = GEL_C; e.righe = GEL_R; e.raggio = o.raggio; e.bordo = true;
                 if (g.vuoto > 0) {
                     e.vuoto = morbido(g.vuoto);
                     if (img->tinta[0] >= 0) std::copy(img->tinta, img->tinta + 3, e.tinta);

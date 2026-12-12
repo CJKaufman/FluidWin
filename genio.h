@@ -129,6 +129,7 @@ struct Elemento {
     double vuoto = 0;
     float tinta[3] = {0, 0, 0};
     double logo = 0;
+    bool bordo = false;   // maglia deformata: lati sfumati su un pixel dello schermo (senza, inclinati sono a scalini)
 };
 
 static const int RIGHE = 160;   // righe della griglia: piu' righe = curve piu' morbide
@@ -136,7 +137,7 @@ static const int RIGHE = 160;   // righe della griglia: piu' righe = curve piu' 
 struct Costanti { float origine[2]; float dimensione[2]; float alfa; float raggio; float texDim[2]; float ombra; float pad[3]; float estensione[2]; float sfumaBordo[2]; float tinta[4]; float logo[4]; };
 
 static const char* SHADER = R"(
-cbuffer C : register(b0) { float2 origine; float2 dimensione; float alfa; float raggio; float2 texDim; float ombra; float alza; float raggioY; float2 estensione; float2 sfumaBordo; float4 tinta; float4 logo; };
+cbuffer C : register(b0) { float2 origine; float2 dimensione; float alfa; float raggio; float2 texDim; float ombra; float alza; float raggioY; float bordo; float2 estensione; float2 sfumaBordo; float4 tinta; float4 logo; };
 Texture2D tex : register(t0);
 Texture2D logoTex : register(t1);   // maschera del logo di FluidWin (alfa), quadrata
 SamplerState camp : register(s0);
@@ -168,6 +169,8 @@ VO vs(float2 p : POSITION, float2 uv : TEXCOORD0) {
 float4 ps(VO i) : SV_TARGET {
     float4 c = tex.Sample(camp, i.uv);
     float2 px = i.uv * texDim;
+    // quanti pixel della foto passano in un pixel dello schermo, per i lati della maglia deformata (vedi bordo)
+    float2 passo = float2(length(float2(ddx(px.x), ddy(px.x))), length(float2(ddx(px.y), ddy(px.y))));
     if (ombra > 0.5) {
         // ombra attorno al rettangolo arrotondato della foto. Posata somiglia a quella di Windows 11 (piu' scura e
         // lunga sotto); sollevata si fa piu' chiara, piu' sfumata e quasi uguale su tutti i lati
@@ -195,7 +198,13 @@ float4 ps(VO i) : SV_TARGET {
     // niente; il bordo dove finisce sfuma su sfumaBordo pixel (mezzo pixel se 0), cosi' sulla foto di sotto non
     // resta un taglio netto
     float2 fb = max(sfumaBordo, 0.5);
-    m *= saturate((texDim.x - px.x) / fb.x + 0.5 / fb.x) * saturate((texDim.y - px.y) / fb.y + 0.5 / fb.y);
+    if (bordo > 0.5) {
+        // distanza vera dai lati, in pixel dello schermo (la maglia arriva un po' oltre la foto, vedi allargata): a
+        // finestra dritta i pixel dentro restano pieni e quelli fuori vuoti, inclinata il lato sfuma su un pixel
+        float2 s = saturate(min(px, E - px) / max(passo, 0.0001) + 0.5);
+        m = min(m, min(s.x, s.y));
+    }
+    else m *= saturate((texDim.x - px.x) / fb.x + 0.5 / fb.x) * saturate((texDim.y - px.y) / fb.y + 0.5 / fb.y);
     if (tinta.a > 0) c = lerp(c, float4(tavola(px, E), 1), tinta.a);   // (foto opaca: c.rgb e' anche premoltiplicato)
     float a = m * alfa;
     return float4(c.rgb * a, c.a * a);
@@ -591,7 +600,7 @@ public:
                 c->texDim[0] = misuraOmbra ? (float)e.ombraW : (float)e.img->w; c->texDim[1] = misuraOmbra ? (float)e.ombraH : (float)e.img->h;
                 c->ombra = e.ombra ? 1.0f : 0.0f;
                 c->pad[0] = (float)e.alza;
-                c->pad[1] = (float)e.raggioY;
+                c->pad[1] = (float)e.raggioY; c->pad[2] = e.bordo ? 1.0f : 0.0f;
                 c->estensione[0] = (float)e.finU; c->estensione[1] = (float)e.finV;
                 c->sfumaBordo[0] = (float)e.sfumaX; c->sfumaBordo[1] = (float)e.sfumaY;
                 c->tinta[0] = e.tinta[0]; c->tinta[1] = e.tinta[1]; c->tinta[2] = e.tinta[2];
@@ -602,12 +611,13 @@ public:
             ctx->PSSetShaderResources(0, 1, &e.img->srv);
             if (e.maglia) {
                 if (e.colonne * 2 > RIGHE * 2) continue;   // il buffer dei vertici ha posto per RIGHE * 2 vertici per striscia
-                for (int k = 0; k < e.righe * e.colonne; k++) conta(e.maglia[k]);
+                const Vertice* maglia = e.bordo ? allargata(e) : e.maglia;
+                for (int k = 0; k < e.righe * e.colonne; k++) conta(maglia[k]);
                 // una striscia di triangoli per ogni coppia di righe della griglia
                 for (int r = 0; r + 1 < e.righe; r++) {
                     if (FAILED(ctx->Map(vbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
                     Vertice* o = (Vertice*)m.pData;
-                    for (int c = 0; c < e.colonne; c++) { o[c * 2] = e.maglia[r * e.colonne + c]; o[c * 2 + 1] = e.maglia[(r + 1) * e.colonne + c]; }
+                    for (int c = 0; c < e.colonne; c++) { o[c * 2] = maglia[r * e.colonne + c]; o[c * 2 + 1] = maglia[(r + 1) * e.colonne + c]; }
                     ctx->Unmap(vbuf, 0);
                     ctx->Draw(e.colonne * 2, 0);
                 }
@@ -812,6 +822,25 @@ private:
     }
     void liberaCopie() { for (Copia& c : copie) { c.img.libera(); via(c.lettura); via(c.di); } copie.clear(); }
 
+    // La maglia con i vertici del contorno spostati 1,5 pixel in fuori (uv in proporzione, oltre 0..1): da' allo shader
+    // i pixel su cui sfumare i lati
+    const Vertice* allargata(const Elemento& e) {
+        const int C = e.colonne, R = e.righe;
+        magliaLarga.assign(e.maglia, e.maglia + C * R);
+        if (C < 2 || R < 2) return magliaLarga.data();
+        const auto fuori = [](Vertice& a, const Vertice& b) {
+            const float dx = a.x - b.x, dy = a.y - b.y, l = std::hypot(dx, dy);
+            if (l < 1.0f) return;
+            const float k = 1.5f / l;
+            a = {a.x + dx * k, a.y + dy * k, a.u + (a.u - b.u) * k, a.v + (a.v - b.v) * k};
+        };
+        Vertice* m = magliaLarga.data();
+        for (int r = 0; r < R; r++) { fuori(m[r * C], m[r * C + 1]); fuori(m[r * C + C - 1], m[r * C + C - 2]); }
+        for (int c = 0; c < C; c++) { fuori(m[c], m[C + c]); fuori(m[(R - 1) * C + c], m[(R - 2) * C + c]); }
+        return m;
+    }
+    std::vector<Vertice> magliaLarga;
+
     // rettangolo a schermo di un elemento (con un margine: l'ombra ha gia' il suo nella griglia)
     static RECT ingombro(const Elemento& e) {
         RECT r;
@@ -923,7 +952,9 @@ private:
         const double per = std::max(ritmo::periodo(ritmoSu), ritmo::periodoDwm());
         m->passi.clear(); m->fini.clear();
         if (m->scelta == 0) {
-            if (per <= 0 || passo < per * 1.3) { m->lente = 0; return; }
+            // (soglia alta apposta: con la scheda solo occupata da altro, 1.3 faceva partire la prova per niente, e la
+            // prova su quella sbagliata e' un trascinamento intero a 50 fotogrammi invece di 115)
+            if (per <= 0 || passo < per * 1.6) { m->lente = 0; return; }
             if (++m->lente < 2) return;
             m->passoSua = passo; m->daCambiare = true;
             scrivi("genio: %.1f ms a fotogramma sulla scheda degli schermi, si prova quella predefinita", passo * 1000);
