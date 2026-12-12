@@ -20,7 +20,10 @@
 #include <wincodec.h>
 #include "stampa.h"
 #include "gpu.h"
+#include "ritmo.h"
 #include "fabbriche.h"
+#include <memory>
+#include <list>
 
 namespace genio {
 
@@ -32,6 +35,8 @@ struct Immagine {
     // colore principale della finestra (0..1), letto dalla foto quando nasce: la tavola della gelatina senza diretta.
     // < 0: non letto (si usa un colore del tema)
     float tinta[3] = {-1, -1, -1};
+    // cambia quando si riscrivono i pixel della stessa texture (contenuto vivo): le copie sulle altre schede si rifanno
+    unsigned versione = 0;
     void libera() { if (srv) srv->Release(); if (tex) tex->Release(); srv = nullptr; tex = nullptr; }
 };
 
@@ -211,7 +216,24 @@ public:
     bool (*scoperta)(HWND, const RECT& visibile) = nullptr;
     bool fotoDaSchermo = false;  // l'ultima foto e' stata presa dallo schermo (non da PrintWindow)
 
-    bool inizializza(HINSTANCE inst) {
+    // Piu' schede video (audit sul doppio schermo, causa A): una superficie sola, grande quanto tutti gli schermi e
+    // disegnata dalla scheda predefinita, sugli schermi collegati a un'altra scheda passa intera da una scheda
+    // all'altra a ogni fotogramma (i rettangoli sporchi li' non bastano). Misurato con RX 7700 XT + Vega 11, due
+    // schermi a 144 Hz: 46-50 fotogrammi al secondo sullo schermo della Vega, 144 disegnando sulla Vega. Quindi ogni
+    // scheda con schermi suoi ha il suo Motore (altri), grande quanto i suoi schermi; questo resta il principale e
+    // tiene le foto. Una finestra a cavallo la disegnano tutti e due, ognuno la sua parte: nessun passaggio da fare
+    // mentre la si trascina. Con una scheda sola altri e' vuoto e non cambia niente
+    std::vector<std::unique_ptr<Motore>> altri;
+    HMONITOR ritmoSu = nullptr;   // lo schermo dove si anima: la sua superficie da' il ritmo (Present che aspetta)
+    bool unaSola = false;         // --genio-una-gpu: tutto sulla scheda predefinita, come prima (per confrontare)
+    void (*registro)(const char*) = nullptr;
+
+    // g e zona: solo per le superfici delle altre schede (vedi altri)
+    bool inizializza(HINSTANCE inst, const gpu::Condivisa* g = nullptr, const RECT* zona = nullptr) {
+        istanza = inst; secondario = g != nullptr;
+        const gpu::Condivisa base = g ? *g : gpu::condivisa();
+        std::vector<Gruppo> gruppi;
+        if (zona) area = *zona; else area = dividiSchermi(gruppi);
         WNDCLASSW wc{}; wc.hInstance = inst; wc.lpszClassName = L"FluidWin.Genio";
         wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
             if (m == WM_CLOSE) return 0;   // mai distrutta da WM_CLOSE
@@ -223,8 +245,8 @@ public:
             return DefWindowProcW(h, m, w, l);
         };
         RegisterClassW(&wc);
-        origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
-        W = GetSystemMetrics(SM_CXVIRTUALSCREEN); H = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        origine = {area.left, area.top};
+        W = area.right - area.left; H = area.bottom - area.top;
         finestra = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
                                    WS_EX_TRANSPARENT | WS_EX_LAYERED,
                                    wc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, inst, nullptr);
@@ -236,7 +258,7 @@ public:
         ShowWindow(finestra, SW_SHOWNOACTIVATE);   // sempre mostrata, ma 1x1 fuori schermo
 
         // la device di Direct3D condivisa con il dock (gpu.h): una sola per tutto FluidWin
-        dev = gpu::condivisa().dev; ctx = gpu::condivisa().ctx;
+        dev = base.dev; ctx = base.ctx;
         if (!dev) return false;
         dev->AddRef(); ctx->AddRef();
         // Ogni passo puo' fallire (memoria video finita, driver che si riavvia): un errore qui deve dare false (il
@@ -299,7 +321,9 @@ public:
         D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE;
         dev->CreateRasterizerState(&rd, &rast);
         // (le Create* qui sopra lasciano nullptr se falliscono: il disegno li usa tutti senza altri controlli)
-        return vs && ps && layout && vbuf && cbuf && camp && blend && rast;
+        if (!(vs && ps && layout && vbuf && cbuf && camp && blend && rast)) return false;
+        if (!secondario) creaAltri(gruppi);
+        return true;
     }
 
     // Fotografa la finestra (anche app DirectX/Chromium) e la carica sulla GPU, ritagliata alla parte visibile
@@ -389,13 +413,15 @@ public:
         std::copy(tinta, tinta + 3, out.tinta);
         ctx->UpdateSubresource(out.tex, 0, nullptr, px.data(), vw * 4, 0);
         if (conMip) ctx->GenerateMips(out.srv);   // rimpicciolita resta morbida, senza sfarfallio
+        // la foto di una finestra su uno schermo di un'altra scheda va subito anche li': i pixel sono gia' qui
+        for (auto& m : altri) if (RECT x; m->dev != dev && IntersectRect(&x, &visibile, &m->area)) m->copiaDaPixel(out, px.data(), conMip);
         return true;
     }
 
     // Superficie per una foto che verra' riempita dal chiamante, anche direttamente dalla cattura GPU.
     // (conMip = false: un livello solo, e niente rifaiMips su questa immagine)
     bool creaImmagine(int larghezza, int altezza, Immagine& out, bool conMip = true) {
-        out.libera();
+        out.libera(); out.versione = 0;
         out.tinta[0] = out.tinta[1] = out.tinta[2] = -1;
         D3D11_TEXTURE2D_DESC td{}; td.Width = larghezza; td.Height = altezza; td.MipLevels = conMip ? 0 : 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
@@ -441,14 +467,27 @@ public:
         } else {
             SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
             SetTimer(finestra, 1, 15000, nullptr);
+            liberaCopie();
+            for (auto& m : altri) m->mostra(false);
+            if (!secondario) applicaScelta();
         }
     }
 
     // Schermi cambiati (risoluzione, monitor collegato o tolto, rotazione): l'overlay torna a coprire tutto lo schermo
     // virtuale, con una superficie della misura nuova (prima restava quella vecchia e il genio usciva deformato)
     void aggiornaSchermo() {
-        origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
-        const int w = GetSystemMetrics(SM_CXVIRTUALSCREEN), hh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        // schermi divisi fra le schede: si rifanno le superfici delle altre schede, se qualcosa e' cambiato
+        if (!secondario) {
+            std::vector<Gruppo> gruppi;
+            area = dividiSchermi(gruppi);
+            bool uguali = gruppi.size() == altri.size();
+            for (size_t i = 0; uguali && i < gruppi.size(); i++) uguali = EqualRect(&gruppi[i].r, &altri[i]->area) && gruppi[i].g.dev == altri[i]->devSua;
+            // (anche se una ha gia' scelto la scheda: con un'altra frequenza o risoluzione il confronto si rifa' da capo)
+            for (const auto& m : altri) if (m->scelta || m->lente) uguali = false;
+            if (!uguali) { togliAltri(); creaAltri(gruppi); }
+        }
+        origine = {area.left, area.top};
+        const int w = area.right - area.left, hh = area.bottom - area.top;
         if (ridotta && !visibile) {
             if (w > 0 && hh > 0) { W = w; H = hh; }
             return;
@@ -473,10 +512,50 @@ public:
     bool perso = false;
     UINT intervallo = 1;   // Present: 1 = aspetta il vblank di DWM; 0 quando il ritmo lo da' gia' uno schermo piu' lento (ritmo.h)
     void controllaPresent(HRESULT hr) { if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) perso = true; }
-    bool gpuPersa() { if (!perso && dev && dev->GetDeviceRemovedReason() != S_OK) perso = true; return perso; }
+    bool gpuPersa() { for (auto& m : altri) { m->pulisciCopie(&altri); if (m->gpuPersa()) perso = true; } if (!perso && dev && dev->GetDeviceRemovedReason() != S_OK) perso = true; return perso; }
 
-    // Disegna un fotogramma con tutti gli elementi e lo presenta (attende il vblank)
+    // Disegna un fotogramma con tutti gli elementi e lo presenta (attende il vblank). Con piu' schede ogni superficie
+    // disegna gli elementi che toccano i suoi schermi; una sola aspetta il vblank, quella dello schermo dove si anima
+    // (per ultima: le altre si presentano senza attese, e se non hanno niente da cambiare non si toccano)
     void disegna(const std::vector<Elemento>& el) {
+        if (altri.empty()) { disegnaQui(el); contaFotogramma(nullptr); return; }
+        std::vector<Motore*> tutti{this};
+        for (auto& m : altri) tutti.push_back(m.get());
+        std::vector<std::vector<Elemento>> parti(tutti.size());
+        for (const Elemento& e : el) {
+            if (!e.img || !e.img->srv || e.alfa <= 0.0) continue;
+            const RECT b = ingombro(e);
+            for (size_t i = 0; i < tutti.size(); i++) if (RECT x; IntersectRect(&x, &b, &tutti[i]->area)) parti[i].push_back(e);
+        }
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        const bool noto = ritmoSu && GetMonitorInfoW(ritmoSu, &mi);
+        const POINT centro = {(mi.rcMonitor.left + mi.rcMonitor.right) / 2, (mi.rcMonitor.top + mi.rcMonitor.bottom) / 2};
+        size_t guida = tutti.size(), primo = tutti.size();
+        std::vector<bool> serve(tutti.size());
+        for (size_t i = 0; i < tutti.size(); i++) {
+            serve[i] = !parti[i].empty() || !IsRectEmpty(&tutti[i]->zonaPrima);
+            if (!serve[i]) continue;
+            if (primo == tutti.size()) primo = i;
+            if (noto && PtInRect(&tutti[i]->area, centro)) guida = i;
+        }
+        if (guida == tutti.size()) guida = primo;
+        if (guida == tutti.size()) { guida = 0; serve[0] = true; }   // (niente da disegnare: l'attesa la fa il principale)
+        const UINT attesa = intervallo;
+        for (size_t giro = 0; giro < 2; giro++) for (size_t i = 0; i < tutti.size(); i++) {
+            if (!serve[i] || (i == guida) != (giro == 1)) continue;
+            Motore& m = *tutti[i];
+            m.intervallo = i == guida ? attesa : 0;
+            if (i) { m.sotto = sotto; m.raggioAngoli = raggioAngoli; m.prendiFoto(*this, parti[i]); m.mostra(true); }
+            if (i && i == guida) m.leggiFine();
+            m.disegnaQui(parti[i]);
+            if (i && i == guida) m.segnaFine();
+            if (m.perso) perso = true;
+        }
+        intervallo = attesa;
+        contaFotogramma(guida ? tutti[guida] : nullptr);
+    }
+
+    void disegnaQui(const std::vector<Elemento>& el) {
         if (perso || (!rtv && !ripristinaSuperficie())) return;
         const float zero[4] = {0, 0, 0, 0};
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -575,7 +654,7 @@ public:
         if (FAILED(dev->CreateTexture2D(&td, nullptr, &dst.tex))) return false;
         ctx->CopyResource(dst.tex, src.tex);
         if (FAILED(dev->CreateShaderResourceView(dst.tex, nullptr, &dst.srv))) { dst.libera(); return false; }
-        dst.w = src.w; dst.h = src.h;
+        dst.w = src.w; dst.h = src.h; dst.versione = 0;
         return true;
     }
 
@@ -602,9 +681,274 @@ public:
         ctx->ClearRenderTargetView(rtv, zero);
         zonaPrima = RECT{}; tuttoSporco = true;   // (presentato per intero: il prossimo fotogramma riparte da zero)
         controllaPresent(sc->Present(intervallo, 0));
+        for (auto& m : altri) if (m->visibile) { m->intervallo = 0; m->svuota(); if (m->perso) perso = true; }
     }
 
 private:
+    // ---- piu' schede video (vedi altri) ----
+    struct Gruppo { gpu::Condivisa g; RECT r; };                // gli schermi di una scheda
+    struct Copia { ID3D11Texture2D* di; Immagine img; ID3D11Texture2D* lettura; bool attesa; unsigned inArrivo; };
+    HINSTANCE istanza = nullptr;
+    bool secondario = false;
+    RECT area{};                       // gli schermi coperti da questa superficie (coordinate schermo)
+    ID3D11Device* devSua = nullptr;    // la scheda degli schermi (dev puo' essere quella predefinita: vedi applicaScelta)
+    std::list<Copia> copie;            // le foto del principale, copiate su questa scheda (tengono viva l'originale)
+    // confronto fra le due schede: 0 la scheda degli schermi, 1 quella predefinita in prova, 2 deciso
+    int scelta = 0, lente = 0; bool daCambiare = false; double passoSua = 0;
+    std::vector<double> passi;
+    // quanto ci mette la scheda a finire un fotogramma: un evento dopo il Present, guardato all'inizio dei fotogrammi
+    // dopo, senza mai aspettarlo. Serve dove si presenta senza attese (schermo piu' lento di quello di DWM): di solito
+    // Present aspetta lo stesso se la scheda resta indietro (misurato con Radeon a 120 Hz: 54 fotogrammi disegnati e 54
+    // a schermo), ma un altro driver potrebbe non farlo, e il tempo del ciclo da solo non vedrebbe la lentezza
+    ID3D11Query* fine = nullptr; bool fineInCorso = false; double fineDa = 0;
+    std::vector<double> fini;
+    void segnaFine() {
+        if (fineInCorso || scelta == 2 || !ctx) return;
+        if (!fine) { D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0}; if (FAILED(dev->CreateQuery(&qd, &fine))) { fine = nullptr; return; } }
+        ctx->End(fine); fineInCorso = true; fineDa = ritmo::adesso();
+    }
+    void leggiFine() {
+        if (!fineInCorso) return;
+        BOOL b = FALSE;
+        if (ctx->GetData(fine, &b, sizeof(b), 0) == S_FALSE) return;
+        fineInCorso = false;
+        if (const double d = ritmo::adesso() - fineDa; d < 0.5) fini.push_back(d);   // (oltre: overlay fermo in mezzo)
+    }
+    double ultimoFotogramma = -1;
+    Motore* ultimaGuida = nullptr;
+    double statoDa = -1, statoMax = 0; int statoN = 0;
+
+    void scrivi(const char* f, ...) {
+        if (!registro) return;
+        char b[300]; va_list a; va_start(a, f); vsnprintf(b, sizeof(b), f, a); va_end(a);
+        registro(b);
+    }
+
+    // Divide gli schermi fra le schede: torna la zona di questa (il principale), in gruppi le altre. Tutto lo schermo
+    // virtuale e nessun gruppo (come con una scheda sola) se la scheda predefinita non ha schermi, se uno schermo non si
+    // trova, o se gli schermi sono alternati (la zona di una scheda coprirebbe quelli di un'altra)
+    RECT dividiSchermi(std::vector<Gruppo>& gruppi) {
+        gruppi.clear();
+        const LONG vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const RECT tutto = {vx, vy, vx + GetSystemMetrics(SM_CXVIRTUALSCREEN), vy + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+        if (unaSola || !gpu::condivisa().dev) return tutto;
+        struct S { ID3D11Device* d; RECT r; };
+        std::vector<S> schermi;
+        std::vector<Gruppo> g;
+        IDXGIFactory1* f = nullptr; IDXGIAdapter1* ad = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) return tutto;
+        for (UINT i = 0; f->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; i++) {
+            DXGI_ADAPTER_DESC1 ds{}; ad->GetDesc1(&ds);
+            IDXGIOutput* o = nullptr;
+            for (UINT j = 0; !(ds.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && ad->EnumOutputs(j, &o) != DXGI_ERROR_NOT_FOUND; j++) {
+                DXGI_OUTPUT_DESC d{};
+                if (SUCCEEDED(o->GetDesc(&d)) && d.AttachedToDesktop) {
+                    const gpu::Condivisa c = gpu::per(ds.AdapterLuid);   // (copie della stessa scheda: quella condivisa)
+                    schermi.push_back({c.dev, d.DesktopCoordinates});
+                    bool gia = false;
+                    for (auto& x : g) if (x.g.dev == c.dev) { UnionRect(&x.r, &x.r, &d.DesktopCoordinates); gia = true; }
+                    if (!gia) g.push_back({c, d.DesktopCoordinates});
+                }
+                o->Release();
+            }
+            ad->Release();
+        }
+        f->Release();
+        RECT mia{}; bool trovata = false;
+        for (const auto& x : g) if (x.g.dev == gpu::condivisa().dev) { mia = x.r; trovata = true; }
+        if (!trovata || g.size() < 2 || (int)schermi.size() != GetSystemMetrics(SM_CMONITORS)) return tutto;
+        for (const auto& x : g) for (const auto& s : schermi)
+            if (RECT r; s.d != x.g.dev && IntersectRect(&r, &x.r, &s.r)) { scrivi("genio: schermi alternati fra le schede, una superficie sola"); return tutto; }
+        for (const auto& x : g) if (x.g.dev != gpu::condivisa().dev) gruppi.push_back(x);
+        return mia;
+    }
+
+    void creaAltri(const std::vector<Gruppo>& gruppi) {
+        for (const Gruppo& x : gruppi) {
+            auto m = std::make_unique<Motore>();
+            m->raggioAngoli = raggioAngoli;
+            if (!m->inizializza(istanza, &x.g, &x.r)) {
+                // non riuscita: si torna alla superficie unica di prima, per tutti
+                m->distruggi(); togliAltri(); unaSola = true;
+                scrivi("genio: superficie sull'altra scheda non riuscita, una sola per tutti gli schermi");
+                aggiornaSchermo();
+                return;
+            }
+            m->devSua = x.g.dev;
+            scrivi("genio: superficie sua per gli schermi %ld,%ld-%ld,%ld (altra scheda)", x.r.left, x.r.top, x.r.right, x.r.bottom);
+            altri.push_back(std::move(m));
+        }
+    }
+    void togliAltri() { for (auto& m : altri) m->distruggi(); altri.clear(); ultimaGuida = nullptr; }
+
+    template <class T> static void via(T*& p) { if (p) { p->Release(); p = nullptr; } }
+    // solo per le superfici delle altre schede: il principale vive quanto FluidWin
+    void distruggi() {
+        liberaCopie(); logoMaschera.libera(); logoProvato = false;
+        via(fine); fineInCorso = false; fini.clear(); passi.clear();
+        if (ctx) { ctx->OMSetRenderTargets(0, nullptr, nullptr); ID3D11ShaderResourceView* n[2]{}; ctx->PSSetShaderResources(0, 2, n); }
+        via(rtv); via(vs); via(ps); via(layout); via(vbuf); via(cbuf); via(camp); via(blend); via(rast);
+        via(visual); via(target); via(dcomp); via(sc);
+        if (finestra) { SetWindowLongPtrW(finestra, GWLP_USERDATA, 0); DestroyWindow(finestra); finestra = nullptr; }
+        if (ctx) ctx->Flush();
+        via(ctx); via(dev);
+        visibile = ridotta = false; zonaPrima = RECT{}; tuttoSporco = true;
+    }
+
+    // copie di foto che nessuno usa piu' (resta solo il nostro riferimento all'originale): un clic sulla barra di una
+    // finestra la fotografa anche se poi non la si trascina, e l'overlay non si apre ne' si chiude
+    // tutte: le superfici secondarie, per contare i riferimenti all'originale tenuti dalle copie di tutte (senza: solo
+    // il nostro). Prima contava sempre solo questa: con tre schede due copie della stessa foto si tenevano
+    // in vita a vicenda (Codex R20261212-151427-S1)
+    void pulisciCopie(const std::vector<std::unique_ptr<Motore>>* tutte = nullptr) {
+        for (auto it = copie.begin(); it != copie.end();) {
+            ULONG nostri = 0;
+            if (tutte) { for (const auto& n : *tutte) for (const Copia& c : n->copie) if (c.di == it->di) nostri++; }
+            else nostri = 1;
+            it->di->AddRef();
+            if (it->di->Release() > nostri) { ++it; continue; }
+            it->img.libera(); via(it->lettura); via(it->di); it = copie.erase(it);
+        }
+    }
+    void liberaCopie() { for (Copia& c : copie) { c.img.libera(); via(c.lettura); via(c.di); } copie.clear(); }
+
+    // rettangolo a schermo di un elemento (con un margine: l'ombra ha gia' il suo nella griglia)
+    static RECT ingombro(const Elemento& e) {
+        RECT r;
+        if (e.maglia) {
+            float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+            for (int k = 0; k < e.righe * e.colonne; k++) {
+                x0 = std::min(x0, e.maglia[k].x); x1 = std::max(x1, e.maglia[k].x);
+                y0 = std::min(y0, e.maglia[k].y); y1 = std::max(y1, e.maglia[k].y);
+            }
+            if (x1 < x0) return RECT{};
+            r = {(LONG)std::floor(x0), (LONG)std::floor(y0), (LONG)std::ceil(x1), (LONG)std::ceil(y1)};
+        } else {
+            static Vertice v[RIGHE * 2];
+            griglia(e, v);
+            float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+            for (const Vertice& p : v) { x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y); }
+            r = {(LONG)std::floor(x0), (LONG)std::floor(y0), (LONG)std::ceil(x1), (LONG)std::ceil(y1)};
+        }
+        InflateRect(&r, 2, 2);
+        return r;
+    }
+
+    Immagine* copiaDaPixel(const Immagine& src, const void* px, bool conMip, UINT passo = 0) {
+        pulisciCopie();
+        copie.push_back({src.tex, {}, nullptr, false, src.versione});
+        Copia& c = copie.back();
+        if (!creaImmagine(src.w, src.h, c.img, conMip)) { copie.pop_back(); return nullptr; }
+        src.tex->AddRef();
+        c.img.versione = src.versione; std::copy(src.tinta, src.tinta + 3, c.img.tinta);
+        ctx->UpdateSubresource(c.img.tex, 0, nullptr, px, passo ? passo : src.w * 4, 0);
+        if (conMip) ctx->GenerateMips(c.img.srv);
+        return &c.img;
+    }
+
+    static ID3D11Texture2D* perLettura(ID3D11Device* d, ID3D11Texture2D* t) {
+        D3D11_TEXTURE2D_DESC td{}; t->GetDesc(&td);
+        td.MipLevels = 1; td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.MiscFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* o = nullptr;
+        return SUCCEEDED(d->CreateTexture2D(&td, nullptr, &o)) ? o : nullptr;
+    }
+
+    // Gli elementi con le foto di questa scheda. Una foto mai vista si copia subito passando dal processore (una volta
+    // sola: di solito c'e' gia' da carica()). Se i pixel cambiano (contenuto vivo) la copia si aggiorna senza aspettare
+    // la GPU: il movimento resta fluido, il contenuto arriva uno o due fotogrammi dopo
+    void prendiFoto(Motore& p, std::vector<Elemento>& el) {
+        if (p.dev == dev) return;
+        for (size_t i = 0; i < el.size();) {
+            const Immagine* img = fotoMia(p, *el[i].img);
+            if (!img) { el.erase(el.begin() + i); continue; }
+            el[i].img = img; i++;
+        }
+    }
+    const Immagine* fotoMia(Motore& p, const Immagine& src) {
+        Copia* c = nullptr;
+        for (Copia& x : copie) if (x.di == src.tex) { c = &x; break; }
+        D3D11_TEXTURE2D_DESC td{}; src.tex->GetDesc(&td);
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (!c) {
+            ID3D11Texture2D* l = perLettura(p.dev, src.tex);
+            if (!l) return nullptr;
+            const double t0 = ritmo::adesso();
+            p.ctx->CopySubresourceRegion(l, 0, 0, 0, 0, src.tex, 0, nullptr);
+            Immagine* r = nullptr;
+            if (SUCCEEDED(p.ctx->Map(l, 0, D3D11_MAP_READ, 0, &m))) { r = copiaDaPixel(src, m.pData, td.MipLevels != 1, m.RowPitch); p.ctx->Unmap(l, 0); }
+            l->Release();
+            p.scrivi("genio: foto %dx%d passata all'altra scheda in %.1f ms", src.w, src.h, (ritmo::adesso() - t0) * 1000);
+            return r;
+        }
+        if (c->attesa) {
+            const HRESULT hr = p.ctx->Map(c->lettura, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+            if (SUCCEEDED(hr)) {
+                ctx->UpdateSubresource(c->img.tex, 0, nullptr, m.pData, m.RowPitch, 0);
+                p.ctx->Unmap(c->lettura, 0);
+                if (td.MipLevels != 1) ctx->GenerateMips(c->img.srv);
+                c->img.versione = c->inArrivo; c->attesa = false;
+            } else if (hr != DXGI_ERROR_WAS_STILL_DRAWING) c->attesa = false;
+        }
+        if (!c->attesa && c->img.versione != src.versione) {
+            if (!c->lettura) c->lettura = perLettura(p.dev, src.tex);
+            if (c->lettura) { p.ctx->CopySubresourceRegion(c->lettura, 0, 0, 0, 0, src.tex, 0, nullptr); c->attesa = true; c->inArrivo = src.versione; }
+        }
+        return &c->img;
+    }
+
+    // Dopo ogni fotogramma: ritmo nel registro (una riga al secondo) e, per la superficie m di un'altra scheda, la prova
+    // che disegnare li' convenga davvero. Non e' sempre cosi': su un portatile Intel + NVIDIA senza MUX il dock sulla
+    // NVIDIA andava a 26 fotogrammi su 75 (li' compone la Intel). Due gruppi di fotogrammi lenti: alla fine
+    // dell'animazione si prova la scheda predefinita, e resta la migliore delle due
+    void contaFotogramma(Motore* m) {
+        const double t = ritmo::adesso(), dt = t - ultimoFotogramma;
+        const bool continuo = ultimoFotogramma > 0 && dt < 0.15 && m == ultimaGuida;
+        ultimoFotogramma = t; ultimaGuida = m;
+        if (!continuo) { statoDa = t; statoN = 0; statoMax = 0; if (m) { m->passi.clear(); m->fini.clear(); } return; }
+        statoN++; statoMax = std::max(statoMax, dt);
+        if (t - statoDa >= 1.0) {
+            scrivi("genio: %.0f fotogrammi/s, il piu' lungo %.1f ms (%s)", statoN / (t - statoDa), statoMax * 1000, m ? (m->dev == dev ? "altri schermi, scheda predefinita" : "altra scheda") : "scheda predefinita");
+            statoDa = t; statoN = 0; statoMax = 0;
+        }
+        if (!m || m->scelta == 2 || m->daCambiare) return;
+        m->passi.push_back(dt);
+        if (m->passi.size() < 60) return;
+        std::nth_element(m->passi.begin() + 10, m->passi.begin() + 35, m->passi.end());   // (i primi dieci: avvio)
+        // in pari, l'evento si trova finito al secondo inizio di fotogramma: meta' del suo tempo si confronta col passo
+        double passo = m->passi[35];
+        if (m->fini.size() >= 10) {
+            std::nth_element(m->fini.begin(), m->fini.begin() + m->fini.size() / 2, m->fini.end());
+            passo = std::max(passo, m->fini[m->fini.size() / 2] / 2);
+        }
+        const double per = std::max(ritmo::periodo(ritmoSu), ritmo::periodoDwm());
+        m->passi.clear(); m->fini.clear();
+        if (m->scelta == 0) {
+            if (per <= 0 || passo < per * 1.3) { m->lente = 0; return; }
+            if (++m->lente < 2) return;
+            m->passoSua = passo; m->daCambiare = true;
+            scrivi("genio: %.1f ms a fotogramma sulla scheda degli schermi, si prova quella predefinita", passo * 1000);
+        } else {
+            m->daCambiare = passo >= m->passoSua;   // (non meglio: si torna alla scheda degli schermi)
+            m->scelta = 2;
+            scrivi("genio: scheda predefinita %.1f ms, quella degli schermi %.1f ms: resta la %s", passo * 1000, m->passoSua * 1000, m->daCambiare ? "seconda" : "prima");
+        }
+    }
+    // a overlay nascosto: cambio di scheda deciso da contaFotogramma
+    void applicaScelta() {
+        for (auto& m : altri) {
+            if (!m->daCambiare) continue;
+            m->daCambiare = false;
+            gpu::Condivisa g = gpu::condivisa();
+            if (m->scelta == 0) m->scelta = 1;
+            else { g.dev = m->devSua; g.ctx = nullptr; m->devSua->GetImmediateContext(&g.ctx); }
+            const RECT r = m->area;
+            m->distruggi();
+            const bool ok = m->inizializza(istanza, &g, &r);
+            if (g.ctx != gpu::condivisa().ctx) g.ctx->Release();
+            if (!ok) { perso = true; scrivi("genio: cambio di scheda non riuscito"); return; }
+        }
+    }
+
     bool ridotta = false;
     RECT zonaPrima{};          // zona disegnata nel fotogramma prima (coordinate della superficie)
     bool tuttoSporco = true;   // il prossimo Present e' per intero (superficie nuova o ridimensionata)
@@ -693,6 +1037,12 @@ private:
         ctx->Flush();
         if (SUCCEEDED(sc->ResizeBuffers(0, 64, 64, DXGI_FORMAT_UNKNOWN, 0))) { ridotta = true; tuttoSporco = true; }
         else ripristinaSuperficie();
+        if (!secondario) return;
+        // Direct3D libera davvero buffer e foto solo al lavoro successivo. Sulla scheda principale ce n'e' sempre (il
+        // dock); su questa, ferma, la memoria restava occupata fino all'animazione dopo
+        ctx->Flush();
+        IDXGIDevice3* d3 = nullptr;
+        if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void**)&d3)) && d3) { d3->Trim(); d3->Release(); }
     }
 
     bool ripristinaSuperficie() {

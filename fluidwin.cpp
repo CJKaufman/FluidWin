@@ -1327,6 +1327,7 @@ static void aggiornaViva(Gelatina& g) {
     // al 150%: 266 "disegni lenti", quasi tutti durante la gelatina col contenuto vivo). Le fa preparaCopia, una
     // volta, se l'immagine passa al genio
     if (!g.cattura->copia(ctx, g.viva.tex, 0, 0, RECT{0, 0, g.viva.w, g.viva.h})) return;
+    g.viva.versione++;
     g.vivaPronta = true; g.immaginiVive++;
 }
 
@@ -2047,7 +2048,7 @@ static void passoApertureComposte(double t, std::vector<genio::Elemento>& elemen
             if ((!a.foto.tex || a.foto.w != w || a.foto.h != altezzaFoto) && !gGenio.creaImmagine(w, altezzaFoto, a.foto)) { ++it; continue; }
             int larghezza = 0, altezza = 0;
             if (!a.cattura->copia(gGenio.contesto(), a.foto.tex, 0, 0, sorgente, &larghezza, &altezza) || sorgente.right > larghezza || sorgente.bottom > altezza) { ++it; continue; }
-            gGenio.rifaiMips(a.foto);
+            gGenio.rifaiMips(a.foto); a.foto.versione++;
             a.cattura.reset();
             a.finestra = area;
             a.inizio = t;
@@ -2746,7 +2747,7 @@ static bool copiaFotoDelGenio(viva::Cattura& cattura, HWND h, const RECT& visibi
     auto& destinazione = cambiaMisura ? nuova : foto;
     if (cambiaMisura && !gGenio.creaImmagine(w, hh, nuova)) return false;
     if (!cattura.copia(gGenio.contesto(), destinazione.tex, 0, 0, src, nullptr, nullptr, true)) { nuova.libera(); return false; }
-    gGenio.rifaiMips(destinazione);
+    gGenio.rifaiMips(destinazione); destinazione.versione++;
     if (cambiaMisura) { foto.libera(); foto = nuova; }
     return true;
 }
@@ -5343,8 +5344,27 @@ static HMONITOR monitorDelRitmo() {
     return MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
 }
 
+// Misura dei fotogrammi delle animazioni di finestre (solo con --log): una riga per ogni secondo di animazione con
+// intervalli fra un fotogramma e l'altro, lavoro del passo e attese, e lo schermo che da' il ritmo. Serve a capire
+// dai registri di chi ha due schermi (e due schede) dove va il tempo quando la gelatina o il genio scattano
+struct MisuraFotogrammi {
+    double t0 = -1, ultimo = -1, sDt = 0, mDt = 0, sPasso = 0, mPasso = 0, sAtt = 0, mAtt = 0;
+    int n = 0, lunghi = 0, saltati = 0;
+    HMONITOR m = nullptr; double per = 0; bool lento = false;
+    void scrivi(double adesso) {
+        if (n > 1) logf("misura: %d fotogrammi in %.2f s, schermo %p a %.1f Hz (%s); intervallo medio %.1f max %.1f ms, lunghi %d, saltati %d; "
+                        "passo medio %.1f max %.1f ms; attese medio %.1f max %.1f ms; genio %d gelatine %d aperture %d chiusure %d",
+                        n, adesso - t0, (void*)m, per > 0 ? 1.0 / per : 0.0, lento ? "vblank suo" : "orologio DWM",
+                        sDt / (n - 1) * 1000, mDt * 1000, lunghi, saltati, sPasso / n * 1000, mPasso * 1000, sAtt / n * 1000, mAtt * 1000,
+                        (int)gAnim.size(), (int)gGelatine.size(), (int)gAperture.size(), chiusureAttive() ? 1 : 0);
+        *this = MisuraFotogrammi{};
+    }
+};
+static MisuraFotogrammi gMisura;
+
 static void unFotogramma() {
     gBattito = GetTickCount64();
+    const double tInizio = ora();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     const bool animazioni = !gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || cambioDesktopAttivo() || overlayDaSvuotare();
     // Schermo piu' lento dell'orologio di DWM (75 Hz col principale a 165 Hz): il ritmo lo da' il vblank di quello
@@ -5355,7 +5375,7 @@ static void unFotogramma() {
     const bool lento = ritmo::piuLento(mr, &perLento) && ritmo::aspettaVBlank(mr);
     static bool lentoPrima = false;
     if (lento != lentoPrima) { lentoPrima = lento; logf("ritmo: %s", lento ? "schermo piu' lento di DWM, si aspetta il suo vblank" : "orologio di DWM"); if (lento) logf("ritmo: schermo a %.1f Hz, DWM a %.1f Hz", 1.0 / perLento, ritmo::periodoDwm() > 0 ? 1.0 / ritmo::periodoDwm() : 0.0); }
-    gGenio.intervallo = lento ? 0 : 1;
+    gGenio.intervallo = lento ? 0 : 1; gGenio.ritmoSu = mr;
     // istante del fotogramma: con lo schermo lento il suo prossimo vblank (appena passato quello atteso)
     double t = lento ? ora() + perLento : tempoProssimoFotogramma();
     // Lo stesso istante di quello appena disegnato (il ciclo e' tornato qui prima del vblank, perche' il Present(1) del
@@ -5366,14 +5386,33 @@ static void unFotogramma() {
     // animazioni di finestre: col solo dock il salto costava un fotogramma su cinque (portatile a 165 Hz: 132 fps invece
     // di 165, prova 3 dell'amico), e li' un istante ripetuto non si vede (il dock segue il mouse, non una curva nel tempo)
     static double ultimoT = -1;
-    if (!lento && animazioni && t <= ultimoT + 0.0005) { aspettaComposizione(); return; }
+    if (!lento && animazioni && t <= ultimoT + 0.0005) { aspettaComposizione(); if (gLog && gMisura.n) gMisura.saltati++; return; }
     ultimoT = t;
+    const double tPasso = ora();
     if (animazioni) passo(t);
+    const double tDopoPasso = ora();
     // il ritmo lo da' una sola attesa del vblank per fotogramma: lo schermo lento (gia' fatta), il genio se e' a
     // schermo, altrimenti il dock, altrimenti DwmFlush
     bool atteso = lento || (gGenio.visibile && !gGenio.perso);
     if (gDockOk && gDock.serveFotogramma()) { gDock.disegna(t, !atteso); atteso = true; }
     if (!atteso) aspettaComposizione();
+    if (gLog) {
+        MisuraFotogrammi& mi = gMisura;
+        if (!animazioni) { if (mi.n) mi.scrivi(tInizio); }
+        else {
+            if (mi.n == 0) { mi.t0 = tInizio; mi.m = mr; mi.lento = lento; mi.per = ritmo::periodo(mr); }
+            else {
+                const double dt = tInizio - mi.ultimo, rif = mi.per > 0 ? mi.per : ritmo::periodoDwm();
+                mi.sDt += dt; mi.mDt = std::max(mi.mDt, dt);
+                if (rif > 0 && dt > rif * 1.5) mi.lunghi++;
+            }
+            const double lavoro = tDopoPasso - tPasso, attese = (tPasso - tInizio) + (ora() - tDopoPasso);
+            mi.sPasso += lavoro; mi.mPasso = std::max(mi.mPasso, lavoro);
+            mi.sAtt += attese; mi.mAtt = std::max(mi.mAtt, attese);
+            mi.ultimo = tInizio; mi.n++;
+            if (mr != mi.m || lento != mi.lento || tInizio - mi.t0 >= 1.0) mi.scrivi(ora());
+        }
+    }
     if (!daDisegnare()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     // GPU persa (driver aggiornato o riavviato): dock e genio non si disegnano piu', FluidWin si riavvia
     if ((gGenioOk && gGenio.perso) || (gDockOk && gDock.perso)) riavvia("la GPU e' stata persa");
@@ -5412,6 +5451,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!wcscmp(argv[i], L"--log")) vuoleLog = true;
         if (!wcscmp(argv[i], L"--versione-finta") && i + 1 < argc) versioneFinta = argv[i + 1];
         if (!wcscmp(argv[i], L"--prova-gpu")) provaGpu = true;   // (solo con --log: vedi dock::Motore::provaGpu)
+        if (!wcscmp(argv[i], L"--genio-una-gpu")) gGenio.unaSola = true;   // (genio e gelatina su una scheda sola, per confrontare)
         if (!wcscmp(argv[i], L"--gpu-per-schermo")) gpuSchermo = true;   // (dock sulla scheda del suo schermo: vedi dock::Motore::gpuPerSchermo)
     }
     if (argv) LocalFree(argv);
@@ -5466,6 +5506,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
     SetLayeredWindowAttributes(gOverlay, 0, 255, LWA_ALPHA);
     aggiornaOrigine();
+    if (gLog) gGenio.registro = [](const char* s) { logf("%s", s); };
     gGenioOk = gGenio.inizializza(inst);   // senza GPU disponibile resta l'animazione a molla
     if (gGenioOk) viva::proteggi(gGenio.contesto());   // la GPU del genio la usa anche la cattura del contenuto vivo
     logf("genio disponibile: %d", (int)gGenioOk);
