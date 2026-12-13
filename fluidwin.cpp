@@ -897,6 +897,8 @@ static RECT puntoBarra(HWND h) {
 
 static const char* gPercheSchermoIntero = "";   // perche' l'ultimo controllo ha detto "schermo intero" (registro)
 
+static bool giocoASchermoIntero();
+
 static bool schermoInteroAttivo() {
     gPercheSchermoIntero = "";   // evita che una ragione Direct3D precedente resti valida su una nuova finestra
     QUERY_USER_NOTIFICATION_STATE s;
@@ -923,6 +925,8 @@ static bool schermoInteroAttivo() {
         if (s == QUNS_PRESENTATION_MODE) { gPercheSchermoIntero = "modalita' presentazione"; return true; }
         if (s == QUNS_BUSY && tuttoSchermo && !ingrandita) { gPercheSchermoIntero = "app a tutto schermo (occupato)"; return true; }
     }
+    // gioco senza bordi con una finestra "da app" (barra del titolo tolta solo a meta'): Windows non sempre dice "occupato"
+    if (tuttoSchermo && !ingrandita && giocoASchermoIntero()) { gPercheSchermoIntero = "gioco a schermo intero"; return true; }
     if (finestraApp(fg) || !tuttoSchermo) return false;
     gPercheSchermoIntero = "finestra senza bordi grande quanto lo schermo";
     return true;
@@ -1009,6 +1013,53 @@ static bool exeGiocoUnreal(const std::wstring& n) {
     return false;
 }
 
+// Nome dell'eseguibile in primo piano senza aprire il processo: gli anti-cheat controllano chi apre quello del gioco
+static std::wstring nomeProcessoSenzaAprire(DWORD pid) {
+    static DWORD ultimo = 0; static std::wstring nome;
+    if (pid == ultimo) return nome;
+    ultimo = pid; nome.clear();
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (s == INVALID_HANDLE_VALUE) return nome;
+    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
+    for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe))
+        if (pe.th32ProcessID == pid) { nome = minuscolo(pe.szExeFile); break; }
+    CloseHandle(s);
+    return nome;
+}
+
+static bool processoEsclusoGioco(std::wstring_view nome) {
+    static constexpr std::wstring_view esclusi[] = {
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe",
+        L"vivaldi.exe", L"dia.exe", L"arc.exe", L"vlc.exe", L"mpv.exe",
+        L"wmplayer.exe", L"potplayermini64.exe", L"mpc-hc64.exe",
+        L"powerpnt.exe", L"mstsc.exe", L"parsec.exe", L"explorer.exe"
+    };
+    for (auto e : esclusi) {
+        if (nome == e) return true;   // (nome gia' in minuscolo)
+    }
+    return false;
+}
+
+static bool rettangoloCursoreConfinato(const RECT& clip, const RECT& virtualScreen) {
+    const LONG vw = virtualScreen.right - virtualScreen.left;
+    const LONG vh = virtualScreen.bottom - virtualScreen.top;
+    const LONG cw = clip.right - clip.left;
+    const LONG ch = clip.bottom - clip.top;
+    if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return false;
+    return cw < vw || ch < vh;
+}
+
+// Un gioco sconosciuto di solito tiene il mouse dentro la sua finestra
+static bool cursoreConfinato() {
+    RECT clip{};
+    if (!GetClipCursor(&clip)) return false;
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    return rettangoloCursoreConfinato(clip, {vx, vy, vx + vw, vy + vh});
+}
+
 // da chiamare quando schermoInteroAttivo() ha appena detto si'
 static bool giocoASchermoIntero() {
     if (!strcmp(gPercheSchermoIntero, "gioco Direct3D a schermo intero")) return true;
@@ -1017,8 +1068,8 @@ static bool giocoASchermoIntero() {
     if (fg && GetClassNameW(fg, c, 64) > 0 && classeFinestraGioco(c)) return true;
     DWORD pid = 0; GetWindowThreadProcessId(fg, &pid);
     if (!pid) return false;
-    const std::wstring n = nomeProcesso(pid);   // (gia' in minuscolo)
-    return !n.empty() && (giochiNoti().count(n) > 0 || exeGiocoUnreal(n));
+    const std::wstring n = nomeProcessoSenzaAprire(pid);   // (gia' in minuscolo)
+    return !n.empty() && (giochiNoti().count(n) > 0 || exeGiocoUnreal(n) || (!processoEsclusoGioco(n) && cursoreConfinato()));
 }
 
 // ---------------------------------------------------------------------------------------------
