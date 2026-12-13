@@ -9,6 +9,16 @@
 
 # FluidWin
 
+## FluidWin 2.0.0: the official launch
+
+**1.6.x is the last 1.x release series. Fixes and maintenance updates will still come out, but there won’t be a 1.7, 1.8, or 1.9.** Instead of shipping a new minor version every week, I’m bringing the features, broader support, and performance improvements planned for those releases together in **FluidWin 2.0.0**, which I’m aiming to release in the next few weeks.
+
+**This is the most important release in FluidWin’s history.** It’s the official launch of the product I’ve been building toward: a complete Windows desktop experience, designed as a whole. My goal for 2.0 is to bring FluidWin to a much wider audience and make it a real contender alongside the bigger names in Windows desktop customization. That’s the bar I’ve set for myself.
+
+Thank you to everyone who’s tried FluidWin, reported a bug, contributed, or told someone else about it. You’ve helped take it further than I ever could on my own.
+
+**Let’s reach for the stars. ✨**
+
 **Windows 11, made more fluid.**
 
 FluidWin is a free, open-source desktop layer that reimagines how you launch apps, manage windows, and interact with Windows 11. Quit it and your original taskbar comes back.
