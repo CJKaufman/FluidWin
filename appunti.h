@@ -141,6 +141,9 @@ public:
     }
 
     void ferma() {
+        if (riprova) { KillTimer(nullptr, riprova); riprova = 0; }
+        tentativi = 0;
+        seqMio = 0;
         if (finestra) RemoveClipboardFormatListener(finestra);
         finestra = nullptr;
         if (!voci.empty()) {
@@ -187,18 +190,30 @@ public:
 
     // WM_CLIPBOARDUPDATE
     bool cambiato() {
-        const DWORD seq = GetClipboardSequenceNumber();
-        if (haSequenzaInterna && seq == ultimaSequenzaInterna) return false;
-
+        if (riprova) { KillTimer(nullptr, riprova); riprova = 0; }
+        if (!finestra) return false;
         const std::wstring app = nomeSorgente();
-        if (!apri()) return false;
-
+        // La notifica non identifica la scrittura: si confronta lo stato reale, a clipboard bloccata.
+        // Se un'altra app li tiene aperti si riprova senza fermare le animazioni (prima Sleep(15) x 5).
+        if (!apri()) {
+            if (++tentativi <= 5) riprova = SetTimer(nullptr, 0, 30, [](HWND, UINT, UINT_PTR id, DWORD) {
+                auto& c = io();
+                if (c.riprova == id) c.cambiato();
+            });
+            else tentativi = 0;
+            return false;
+        }
+        tentativi = 0;
+        if (seqMio && GetClipboardSequenceNumber() == seqMio) { CloseClipboard(); return false; }
         static const UINT ESCLUDI = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
         static const UINT IGNORA = RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
         static const UINT CRONO = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+        // Anche i gestori di password precedenti alla cronologia di Windows possono vietare il monitoraggio.
+        static const UINT IGNORA_VIEWER = RegisterClipboardFormatW(L"ClipboardViewerIgnore");
 
         bool vietato = (ESCLUDI && IsClipboardFormatAvailable(ESCLUDI) != FALSE) ||
-                       (IGNORA && IsClipboardFormatAvailable(IGNORA) != FALSE);
+                       (IGNORA && IsClipboardFormatAvailable(IGNORA) != FALSE) ||
+                       (IGNORA_VIEWER && IsClipboardFormatAvailable(IGNORA_VIEWER) != FALSE);
         // col segno presente si archivia solo se si legge un DWORD diverso da 0: illeggibile vale come vietato
         if (!vietato && CRONO && IsClipboardFormatAvailable(CRONO)) {
             vietato = true;
@@ -358,9 +373,15 @@ public:
         if (EmptyClipboard()) ok = SetClipboardData(fmt, g) != nullptr;
         if (!ok) GlobalFree(g);
         CloseClipboard();
+        // solo questa scrittura e' nostra, non la prossima notifica. Letto DOPO CloseClipboard: e' li' che Windows
+        // aggiunge i formati derivati (CF_TEXT, CF_LOCALE...) e il numero sale ancora (misurato: 9 dopo
+        // SetClipboardData, 12 dopo CloseClipboard), quindi letto prima non coincideva mai e la voce si ricopiava tutta
+        // (revisione profonda B-04). Dopo CloseClipboard un'altra app puo' scrivere prima della lettura: la sequenza vale
+        // come nostra solo se, letta, gli appunti sono ancora di finestra (il proprietario cambia solo con un
+        // EmptyClipboard di qualcun altro; il controllo viene dopo la lettura, quindi una scrittura in mezzo si vede).
+        // Altrimenti nessuna: la notifica dopo si tratta come esterna (Codex R20261210-123432-S2)
+        if (ok) { const DWORD s = GetClipboardSequenceNumber(); seqMio = GetClipboardOwner() == finestra ? s : 0; }
         if (ok) {
-            ultimaSequenzaInterna = GetClipboardSequenceNumber();
-            haSequenzaInterna = true;
             if (spostaInCima) {
                 Voce v = std::move(*it);
                 const bool eraFissata = v.fissata;
@@ -390,11 +411,14 @@ public:
         if (EmptyClipboard()) ok = SetClipboardData(CF_UNICODETEXT, g) != nullptr;
         if (!ok) GlobalFree(g);
         CloseClipboard();
-        if (ok) {
-            ultimaSequenzaInterna = GetClipboardSequenceNumber();
-            haSequenzaInterna = true;
-        }
+        // come in ricopia: la sequenza vale come nostra solo se gli appunti sono ancora di finestra
+        if (ok) { const DWORD s = GetClipboardSequenceNumber(); seqMio = GetClipboardOwner() == finestra ? s : 0; }
         return ok;
+    }
+
+    // senza attese: se un'altra app tiene aperti gli appunti si riprova da cambiato() con un timer
+    bool apri() {
+        return OpenClipboard(finestra) != FALSE;
     }
 
     static size_t inizioPixelDib(const BYTE* p, size_t n) {
@@ -438,8 +462,9 @@ private:
 
     HWND finestra = nullptr;
     UINT ultimoId = 0;
-    DWORD ultimaSequenzaInterna = 0;
-    bool haSequenzaInterna = false;
+    DWORD seqMio = 0;          // sequenza degli appunti dopo una nostra scrittura (0 = nessuna)
+    UINT_PTR riprova = 0;      // timer del nuovo tentativo quando gli appunti sono occupati
+    unsigned tentativi = 0;
     bool fissatiCaricati = false;
 
     static std::wstring percorsoFissati(bool creaDir = false) {
@@ -791,14 +816,6 @@ private:
         voci.insert(voci.begin(), std::make_move_iterator(caricate.begin()), std::make_move_iterator(caricate.end()));
         versione++;
         if (migra) salvaFissati();
-    }
-
-    bool apri() {
-        for (int i = 0; i < 5; i++) {
-            if (OpenClipboard(finestra)) return true;
-            Sleep(15);
-        }
-        return false;
     }
 
     void inserisciNelGruppo(Voce&& v) {

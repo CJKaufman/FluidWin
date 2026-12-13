@@ -6,6 +6,7 @@
 #pragma once
 #include "vetro.h"
 #include "menu.h"
+#include "pool.h"
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -1411,6 +1412,7 @@ public:
     // 2 sinistra, 3 destra), la pila si apre dal suo lato interno
     void apri(const RECT& icona, const std::wstring& cartella, const std::wstring& nome, int latoDock = 0,
               bool perNome = false, bool modificabile = false) {
+        if (trascinando) return;   // (un file della pila sta ancora uscendo: vedi trascina)
         if (!v.fin && !v.crea(L"FluidWin.Pila", vetro::procedura<Pila>, this, true)) return;
         dir = cartella; titolo = nome;
         ordinaPerNome = perNome; puoModificare = modificabile;
@@ -1448,11 +1450,12 @@ public:
 
     void chiudi() { if (stato == 1 || stato == 2) { stato = 3; t0 = vetro::ms(); vetro::battito(v.fin, 1); } }
 
-    bool messaggio(HWND, UINT m, WPARAM w, LPARAM l, LRESULT& r) {
+    bool messaggio(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT& r) {
         r = 0;
         switch (m) {
             case WM_TIMER: if (w == 1) passo(); return true;
             case WM_APP + 1: raccogli(); return true;   // anteprime pronte
+            case WM_PILA_FINE: if (consegna::riprendi(h, m, (const void*)l)) fineUscita((Uscita*)l); return true;
             case WM_PAINT: disegna(); return true;
             case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE && !trascinando && !menuAperto) chiudi(); return true;
             case WM_KEYDOWN: if (w == VK_ESCAPE) chiudi(); return true;
@@ -1557,7 +1560,6 @@ private:
     bool dentro = false, trascinando = false, menuAperto = false;
     bool ordinaPerNome = false, puoModificare = false;
     float scrollY = 0;
-    Fonte fonte;
 
     static bool eCollegamento(const std::wstring& s) {
         if (s.size() <= 4) return false;
@@ -1576,21 +1578,31 @@ private:
 
     void leggi() {
         libera();
+        // Bastano i 12 piu' recenti: non si alloca e ordina l'intera cartella per mostrarne una pagina.
         std::vector<std::pair<ULONGLONG, File>> tutti;
+        tutti.reserve(COLONNE * 3);
         WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+        HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
         if (h != INVALID_HANDLE_VALUE) {
             do {
                 if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
                 if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+                const ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                const ULONGLONG c = ((ULONGLONG)fd.ftCreationTime.dwHighDateTime << 32) | fd.ftCreationTime.dwLowDateTime;
+                const ULONGLONG data = std::max(t, c);   // un download puo' avere la data di modifica vecchia
+                // per data bastano i piu' recenti; per nome (cartelle del dock) serve l'elenco intero
+                if (!ordinaPerNome) {
+                    if (tutti.size() == (size_t)COLONNE * 3 && data <= tutti.back().first) continue;
+                    if (tutti.size() == (size_t)COLONNE * 3) tutti.pop_back();
+                }
                 File f;
                 f.nome = fd.cFileName;
                 f.cartella = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
                 if (!f.cartella && eCollegamento(f.nome)) f.nome.resize(f.nome.size() - 4);
                 f.percorso = dir + L"\\" + fd.cFileName;
-                const ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
-                const ULONGLONG c = ((ULONGLONG)fd.ftCreationTime.dwHighDateTime << 32) | fd.ftCreationTime.dwLowDateTime;
-                tutti.push_back({std::max(t, c), std::move(f)});   // (un file scaricato puo' avere la data di modifica vecchia)
+                const auto posto = std::upper_bound(tutti.begin(), tutti.end(), data,
+                    [](ULONGLONG a, const auto& b) { return a > b.first; });
+                tutti.insert(posto, {data, std::move(f)});
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
@@ -1601,7 +1613,7 @@ private:
             });
             for (auto& item : tutti) file.push_back(std::move(item.second));
         } else {
-            std::sort(tutti.begin(), tutti.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            // (gia' in ordine di data dall'inserimento)
             for (size_t i = 0; i < tutti.size() && i < (size_t)COLONNE * 3; i++) file.push_back(std::move(tutti[i].second));
         }
     }
@@ -1626,11 +1638,21 @@ private:
         std::thread([l, percorsi, lato, g, h] {
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             for (const auto& p : percorsi) {
+                { std::lock_guard<std::mutex> k(l->mx); if (l->giro != g) break; }   // (superato: nemmeno questa miniatura)
                 Immagine im; im.percorso = p;
+                // Lo stato cloud si rilegge nel thread, non solo all'apertura: puo' essere cambiato nel frattempo.
+                // INCACHEONLY non estrae immagini dal file; il ripiego MEMORYONLY evita anche di estrarre icone.
+                const DWORD attributi = GetFileAttributesW(p.c_str());
+                const bool cloud = attributi == INVALID_FILE_ATTRIBUTES ||
+                    (attributi & (FILE_ATTRIBUTE_OFFLINE | 0x00400000 /* RECALL_ON_DATA_ACCESS */ | 0x00040000 /* RECALL_ON_OPEN */));
                 IShellItemImageFactory* fab = nullptr;
                 if (SUCCEEDED(SHCreateItemFromParsingName(p.c_str(), nullptr, IID_PPV_ARGS(&fab)))) {
                     HBITMAP hb = nullptr;
-                    if (SUCCEEDED(fab->GetImage({lato, lato}, SIIGBF_BIGGERSIZEOK, &hb)) && hb) {
+                    HRESULT hr = fab->GetImage({lato, lato}, (SIIGBF)(SIIGBF_BIGGERSIZEOK | SIIGBF_INCACHEONLY), &hb);
+                    if (FAILED(hr)) hr = fab->GetImage({lato, lato}, cloud
+                        ? (SIIGBF)(SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY | SIIGBF_MEMORYONLY)
+                        : SIIGBF_BIGGERSIZEOK, &hb);
+                    if (SUCCEEDED(hr) && hb) {
                         BITMAP bm{}; GetObject(hb, sizeof(bm), &bm);
                         if (bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 2048 && bm.bmHeight <= 2048) {
                             im.px.resize((size_t)bm.bmWidth * bm.bmHeight); im.w = bm.bmWidth; im.h = bm.bmHeight;
@@ -1685,21 +1707,61 @@ private:
         return -1;
     }
 
-    void trascina(int i) {
-        IShellItem* it = nullptr;
-        if (FAILED(SHCreateItemFromParsingName(file[i].percorso.c_str(), nullptr, IID_PPV_ARGS(&it)))) return;
-        IDataObject* dati = nullptr;
-        if (SUCCEEDED(it->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dati))) && dati) {
-            ReleaseCapture();
-            trascinando = true;
-            ShowWindow(v.fin, SW_HIDE);   // (via dal mezzo: si vede dove lo si lascia)
-            DWORD effetto = 0;
-            DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effetto);
-            trascinando = false;
-            dati->Release();
-            stato = 0; vetro::fermaBattito(v.fin, 1); libera();
+    // ---- trascinamento fuori (revisione profonda G-09) ----
+    // DoDragDrop chiama il Drop dell'app dove si rilascia, fra processi e senza limite di tempo: nel thread principale
+    // un'app lenta o con un dialogo ("Sostituire il file?") fermava tutto FluidWin. Come lo scaffale del notch (voce 198)
+    // il trascinamento gira in un thread suo, che condivide l'ingresso del thread principale (la pressione e' sua) e
+    // consegna la fine con un messaggio; se l'ingresso non si condivide, lo fa il thread principale come prima
+    static constexpr UINT WM_PILA_FINE = WM_APP + 2;
+    struct Uscita { HWND fin = nullptr; DWORD threadUi = 0; std::wstring percorso; bool senzaIngresso = false; };
+
+    static void eseguiUscita(Uscita& u) {
+        const HRESULT ole = OleInitialize(nullptr);
+        IShellItem* it = nullptr; IDataObject* dati = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(u.percorso.c_str(), nullptr, IID_PPV_ARGS(&it))) && it &&
+            SUCCEEDED(it->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dati))) && dati) {
+            const DWORD io = GetCurrentThreadId();
+            const bool altroThread = u.threadUi && u.threadUi != io;
+            const bool attaccato = altroThread && AttachThreadInput(io, u.threadUi, TRUE);
+            if (altroThread && !attaccato) u.senzaIngresso = true;   // (OLE non vedrebbe il rilascio: provato nel notch)
+            else {
+                Fonte fonte; DWORD effetto = 0;
+                DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effetto);
+                if (attaccato) AttachThreadInput(io, u.threadUi, FALSE);
+            }
         }
-        it->Release();
+        if (dati) dati->Release();
+        if (it) it->Release();
+        if (SUCCEEDED(ole)) OleUninitialize();
+    }
+
+    static DWORD WINAPI threadUscita(LPVOID p) {
+        Uscita* u = (Uscita*)p;
+        eseguiUscita(*u);
+        // la fine deve arrivare (fino ad allora la pila non si riapre): coda piena per un momento, si riprova
+        for (int i = 0; !consegna::posta(u->fin, WM_PILA_FINE, 0, u); i++) {
+            if (!IsWindow(u->fin)) { delete u; break; }
+            Sleep(i < 10 ? 100 : 500);
+        }
+        return 0;
+    }
+
+    void trascina(int i) {
+        if (trascinando || i < 0 || i >= (int)file.size()) return;
+        auto* u = new Uscita{v.fin, GetCurrentThreadId(), file[i].percorso};
+        ReleaseCapture();
+        trascinando = true;
+        ShowWindow(v.fin, SW_HIDE);   // (via dal mezzo: si vede dove lo si lascia)
+        if (HANDLE t = CreateThread(nullptr, 0, threadUscita, u, 0, nullptr)) { CloseHandle(t); return; }
+        eseguiUscita(*u);   // (thread non partito: qui, come prima)
+        fineUscita(u);
+    }
+
+    void fineUscita(Uscita* u) {
+        if (u->senzaIngresso) { u->senzaIngresso = false; u->threadUi = GetCurrentThreadId(); eseguiUscita(*u); }
+        delete u;
+        trascinando = false;
+        stato = 0; vetro::fermaBattito(v.fin, 1); libera();
     }
 
     void passo() {

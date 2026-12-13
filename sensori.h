@@ -17,13 +17,17 @@
 #include <endpointvolume.h>
 #include <setupapi.h>
 #include <devpropdef.h>
-#include <tlhelp32.h>
 #include <string>
 #include <vector>
 #include <set>
+#include <unordered_map>
 #include <functional>
 #include <algorithm>
 #include <cwctype>
+#include <mutex>
+#include <atomic>
+#include <memory>
+#include "pool.h"
 #include "testi.h"
 
 namespace sensori {
@@ -33,6 +37,11 @@ enum Simbolo { S_PUNTINA, S_BATTERIA, S_CUFFIE, S_ALIMENTAZIONE, S_AI };
 class Sensori {
 public:
     static Sensori& io() { static Sensori s; return s; }
+
+    ~Sensori() {
+        if (chiaveCam) { RegCloseKey(chiaveCam); chiaveCam = nullptr; }
+        if (eventoCam) { CloseHandle(eventoCam); eventoCam = nullptr; }
+    }
 
     std::vector<std::wstring> micApp, camApp;   // app che usano microfono e webcam
     bool micMuto = false, micC = false;          // muto; c'e' un microfono
@@ -49,6 +58,7 @@ public:
 
     // dal timer principale (500 ms): ogni cosa al suo ritmo
     void controlla() {
+        consegnaCuffie();
         giro++;
         if (giro % 2 == 0) { microfono(); webcam(); }
         if (giro % 4 == 1) batteriaPC();
@@ -63,14 +73,61 @@ public:
     }
 
 private:
+    struct AscoltoUscite final : IMMNotificationClient {
+        std::atomic<ULONG> ref{1};
+        std::atomic<bool> cambiate{true};
+        std::atomic<bool> micCambiati{true};   // per microfono(): microfoni aggiunti, tolti o predefinito cambiato
+        virtual ~AscoltoUscite() = default;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+            if (!ppv) return E_POINTER;
+            if (riid == __uuidof(IUnknown) || riid == __uuidof(IMMNotificationClient)) {
+                *ppv = static_cast<IMMNotificationClient*>(this); AddRef(); return S_OK;
+            }
+            *ppv = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ref.fetch_add(1, std::memory_order_relaxed) + 1; }
+        ULONG STDMETHODCALLTYPE Release() override {
+            const ULONG r = ref.fetch_sub(1, std::memory_order_acq_rel) - 1;
+            if (r == 0) delete this;
+            return r;
+        }
+        void segna() { cambiate.store(true, std::memory_order_relaxed); micCambiati.store(true, std::memory_order_relaxed); }
+        HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow f, ERole, LPCWSTR) override { if (f == eCapture) micCambiati.store(true, std::memory_order_relaxed); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
+    };
+
+    struct AvvisoCuffia { std::wstring testo; int bat = -1; };
+    struct CodaCuffie {
+        std::mutex mx;
+        std::vector<AvvisoCuffia> lista;
+        std::atomic<bool> pronti{false};
+    };
+    struct LavoroCuffie {
+        std::shared_ptr<CodaCuffie> coda;
+        GUID contenitore{};
+        std::wstring nome;
+    };
+
     unsigned giro = 0;
     IMMDeviceEnumerator* en = nullptr;
+    AscoltoUscite* ascolto = nullptr;
     std::set<std::wstring> usciteViste;
     bool primaUscite = true, primaBatteria = true;
     bool caricaPrima = false; int sogliaAvvisata = 101;
+    std::unordered_map<DWORD, std::pair<ULONGLONG, std::wstring>> nomiPid;
+    HKEY chiaveCam = nullptr;
+    HANDLE eventoCam = nullptr;
+    bool camPrimaVolta = true;
+    std::shared_ptr<CodaCuffie> codaCuffie = std::make_shared<CodaCuffie>();
 
     IMMDeviceEnumerator* enumeratore() {
-        if (!en) CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&en));
+        if (!en && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&en))) && en) {
+            ascolto = new AscoltoUscite();
+            if (FAILED(en->RegisterEndpointNotificationCallback(ascolto))) { ascolto->Release(); ascolto = nullptr; }
+        }
         return en;
     }
 
@@ -84,11 +141,37 @@ private:
         return v;
     }
 
-    static std::wstring nomeProcesso(DWORD pid, HANDLE snap) {
-        PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-            if (pe.th32ProcessID == pid) return bello(pe.szExeFile);
-        return L"";
+    // legge il nome dell'eseguibile del solo processo interessato (senza istantanee di tutti i processi del sistema)
+    // e lo conserva finche' il processo resta lo stesso (data di creazione per non confondere un PID riusato)
+    std::wstring nomeProcesso(DWORD pid) {
+        HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!hp) return L"";
+        FILETIME creazione{}, uscita{}, kernel{}, utente{};
+        ULONGLONG tCreazione = 0;
+        if (GetProcessTimes(hp, &creazione, &uscita, &kernel, &utente))
+            tCreazione = ((ULONGLONG)creazione.dwHighDateTime << 32) | creazione.dwLowDateTime;
+        if (tCreazione) {
+            const auto it = nomiPid.find(pid);
+            if (it != nomiPid.end() && it->second.first == tCreazione) {
+                CloseHandle(hp);
+                return it->second.second;
+            }
+        }
+        wchar_t percorso[1024];
+        DWORD n = 1024;
+        std::wstring nome;
+        if (QueryFullProcessImageNameW(hp, 0, percorso, &n) && n > 0) {
+            std::wstring p(percorso, n);
+            const size_t barra = p.find_last_of(L"\\/");
+            if (barra != std::wstring::npos) p = p.substr(barra + 1);
+            nome = bello(std::move(p));
+        }
+        CloseHandle(hp);
+        if (!nome.empty() && tCreazione) {
+            if (nomiPid.size() > 128) nomiPid.clear();
+            nomiPid[pid] = {tCreazione, nome};
+        }
+        return nome;
     }
 
     // "discord.exe" -> "Discord"
@@ -98,50 +181,71 @@ private:
         return s;
     }
 
-    void microfono() {
-        std::vector<std::wstring> app;
-        bool c = false;
-        IMMDeviceEnumerator* e = enumeratore();
+    // Gestori delle sessioni dei microfoni e volume di quello predefinito: si rifanno solo quando Windows avvisa che i
+    // dispositivi sono cambiati (o a ogni giro, se l'avviso non si e' potuto registrare). Rifatti ogni secondo costavano
+    // ~5 ms nel thread principale (misura del 29/11: un elenco dei dispositivi e un Activate per microfono a ogni giro)
+    std::vector<IAudioSessionManager2*> gestoriMic;
+    IAudioEndpointVolume* volMic = nullptr;
+    void liberaMic() {
+        for (auto* m : gestoriMic) m->Release();
+        gestoriMic.clear();
+        if (volMic) { volMic->Release(); volMic = nullptr; }
+    }
+    // false: qualcosa non si e' potuto preparare (elenco, un gestore, il volume): si rifa' al giro dopo, come prima della
+    // copia, invece di restare ciechi fino al prossimo cambio di dispositivi (R20261129-175809-S2)
+    bool rifaiMic(IMMDeviceEnumerator* e) {
+        liberaMic();
+        bool tutto = true;
+        UINT n = 0;
         IMMDeviceCollection* col = nullptr;
-        HANDLE snap = INVALID_HANDLE_VALUE;
         if (e && SUCCEEDED(e->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col) {
-            UINT n = 0; col->GetCount(&n);
-            c = n > 0;
+            if (FAILED(col->GetCount(&n))) { n = 0; tutto = false; }
             for (UINT i = 0; i < n; i++) {
-                IMMDevice* d = nullptr; if (FAILED(col->Item(i, &d)) || !d) continue;
+                IMMDevice* d = nullptr; if (FAILED(col->Item(i, &d)) || !d) { tutto = false; continue; }
                 IAudioSessionManager2* m = nullptr;
-                if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&m)) && m) {
-                    IAudioSessionEnumerator* se = nullptr;
-                    if (SUCCEEDED(m->GetSessionEnumerator(&se)) && se) {
-                        int k = 0; se->GetCount(&k);
-                        for (int j = 0; j < k; j++) {
-                            IAudioSessionControl* sc = nullptr; if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
-                            AudioSessionState st = AudioSessionStateInactive; sc->GetState(&st);
-                            IAudioSessionControl2* s2 = nullptr;
-                            if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2) {
-                                DWORD pid = 0; s2->GetProcessId(&pid);
-                                if (pid && pid != GetCurrentProcessId() && s2->IsSystemSoundsSession() != S_OK) {
-                                    if (snap == INVALID_HANDLE_VALUE) snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-                                    std::wstring nome = snap != INVALID_HANDLE_VALUE ? nomeProcesso(pid, snap) : L"";
-                                    if (nome.empty()) nome = testi::t(L"Un'app", L"An app");
-                                    if (std::find(app.begin(), app.end(), nome) == app.end()) app.push_back(nome);
-                                }
-                                s2->Release();
-                            }
-                            sc->Release();
-                        }
-                        se->Release();
-                    }
-                    m->Release();
-                }
+                if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&m)) && m) gestoriMic.push_back(m);
+                else tutto = false;
                 d->Release();
             }
             col->Release();
+        } else tutto = false;
+        micC = n > 0;   // (un microfono senza gestore conta comunque: c'e')
+        volMic = volumeMic();
+        if (n > 0 && !volMic) tutto = false;   // (nessun microfono: nessun predefinito, ed e' giusto)
+        return tutto;
+    }
+
+    void microfono() {
+        std::vector<std::wstring> app;
+        const bool cPrima = micC;
+        IMMDeviceEnumerator* e = enumeratore();
+        bool rotto = false;   // un gestore non risponde (dispositivo invalidato) o non si e' preparato: si rifanno al giro dopo
+        if (!ascolto || ascolto->micCambiati.exchange(false, std::memory_order_relaxed)) rotto = !rifaiMic(e);
+        for (IAudioSessionManager2* m : gestoriMic) {
+            IAudioSessionEnumerator* se = nullptr;
+            if (FAILED(m->GetSessionEnumerator(&se)) || !se) { rotto = true; continue; }
+            int k = 0; se->GetCount(&k);
+            for (int j = 0; j < k; j++) {
+                IAudioSessionControl* sc = nullptr; if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
+                AudioSessionState st = AudioSessionStateInactive; sc->GetState(&st);
+                IAudioSessionControl2* s2 = nullptr;
+                if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2) {
+                    DWORD pid = 0; s2->GetProcessId(&pid);
+                    if (pid && pid != GetCurrentProcessId() && s2->IsSystemSoundsSession() != S_OK) {
+                        std::wstring nome = nomeProcesso(pid);
+                        if (nome.empty()) nome = testi::t(L"Un'app", L"An app");
+                        if (std::find(app.begin(), app.end(), nome) == app.end()) app.push_back(nome);
+                    }
+                    s2->Release();
+                }
+                sc->Release();
+            }
+            se->Release();
         }
-        if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
         bool muto = false;
-        if (IAudioEndpointVolume* v = volumeMic()) { BOOL b = FALSE; v->GetMute(&b); muto = b != FALSE; v->Release(); }
-        if (app != micApp || c != micC || muto != micMuto) { micApp = std::move(app); micC = c; micMuto = muto; versione++; }
+        if (volMic) { BOOL b = FALSE; if (SUCCEEDED(volMic->GetMute(&b))) muto = b != FALSE; else rotto = true; }
+        if (rotto && ascolto) ascolto->micCambiati.store(true, std::memory_order_relaxed);
+        if (app != micApp || micC != cPrima || muto != micMuto) { micApp = std::move(app); micMuto = muto; versione++; }
     }
 
     // registro della privacy: un'app usa la webcam se l'ultimo inizio e' dopo l'ultima fine
@@ -164,9 +268,35 @@ private:
         RegCloseKey(k);
     }
 
+    // legge ConsentStore\webcam solo alla prima esecuzione e poi quando il kernel segnala una modifica sull'albero
     void webcam() {
-        std::vector<std::wstring> app;
         const wchar_t* base = L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\webcam";
+        if (!chiaveCam && (camPrimaVolta || giro % 20 == 2)) {
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, base, 0, KEY_NOTIFY | KEY_READ, &chiaveCam) == ERROR_SUCCESS) {
+                if (!eventoCam) eventoCam = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                // (registrazione controllata: senza, il sensore restava cieco fino al riavvio. Fallita: chiave chiusa e
+                // nuovo tentativo al giro di ripiego, R20261129-012511-S3)
+                if (eventoCam && RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE) == ERROR_SUCCESS) {
+                    camPrimaVolta = true;
+                } else {
+                    RegCloseKey(chiaveCam); chiaveCam = nullptr;
+                }
+            }
+        }
+        if (!chiaveCam || !eventoCam) {
+            if (!camPrimaVolta) return;
+            camPrimaVolta = false;
+        } else {
+            // si rinnova solo dopo un avviso consumato (prima anche alla prima lettura: due registrazioni insieme) e si
+            // controlla: un rinnovo fallito chiude la chiave e si riprova al giro di ripiego (R20261129-012511-S3)
+            const bool avviso = WaitForSingleObject(eventoCam, 0) == WAIT_OBJECT_0;
+            if (!camPrimaVolta && !avviso) return;
+            camPrimaVolta = false;
+            if (avviso && RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE) != ERROR_SUCCESS) {
+                RegCloseKey(chiaveCam); chiaveCam = nullptr;
+            }
+        }
+        std::vector<std::wstring> app;
         inUso(HKEY_CURRENT_USER, base, false, app);
         inUso(HKEY_CURRENT_USER, (std::wstring(base) + L"\\NonPackaged").c_str(), true, app);
         if (app != camApp) { camApp = std::move(app); versione++; }
@@ -198,11 +328,54 @@ private:
         }
     }
 
-    // uscite audio: una nuova che e' Bluetooth = cuffie collegate
+    void consegnaCuffie() {
+        if (!codaCuffie || !codaCuffie->pronti.exchange(false, std::memory_order_acquire)) return;
+        std::vector<AvvisoCuffia> pronte;
+        {
+            std::lock_guard<std::mutex> g(codaCuffie->mx);
+            pronte.swap(codaCuffie->lista);
+        }
+        if (!avviso) return;
+        for (const auto& x : pronte) avviso(x.testo, S_CUFFIE, x.bat, false);
+    }
+
+    static DWORD WINAPI threadCuffie(LPVOID p) {
+        std::unique_ptr<LavoroCuffie> lv(static_cast<LavoroCuffie*>(p));
+        bool bt = false; int bat = -1;
+        static const DEVPROPKEY BATTERIA = {{0x104EA319, 0x6EE2, 0x4701, {0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5}}, 2};
+        static const DEVPROPKEY CONT_DEV = {{0x8c7ed206, 0x3f8a, 0x4827, {0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c}}, 2};
+        HDEVINFO h = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        SP_DEVINFO_DATA di{}; di.cbSize = sizeof(di);
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(h, i, &di) && i < 5000; i++) {
+            DEVPROPTYPE t = 0; GUID g{};
+            if (!SetupDiGetDevicePropertyW(h, &di, &CONT_DEV, &t, (BYTE*)&g, sizeof(g), nullptr, 0) || t != DEVPROP_TYPE_GUID || g != lv->contenitore) continue;
+            wchar_t ist[512] = L"";
+            SetupDiGetDeviceInstanceIdW(h, &di, ist, 512, nullptr);
+            if (!_wcsnicmp(ist, L"BTHENUM", 7) || !_wcsnicmp(ist, L"BTHLE", 5) || !_wcsnicmp(ist, L"BTHHFENUM", 9)) bt = true;
+            BYTE b8 = 0;
+            if (SetupDiGetDevicePropertyW(h, &di, &BATTERIA, &t, &b8, sizeof(b8), nullptr, 0) && t == DEVPROP_TYPE_BYTE && b8 <= 100) bat = b8;
+        }
+        SetupDiDestroyDeviceInfoList(h);
+        if (!bt || !lv->coda) return 0;
+        wchar_t t[160];
+        if (bat >= 0) swprintf(t, 160, L"%ls · %d%%", lv->nome.c_str(), bat);
+        else swprintf(t, 160, testi::t(L"%ls · connesse", L"%ls · connected"), lv->nome.c_str());
+        {
+            std::lock_guard<std::mutex> g(lv->coda->mx);
+            lv->coda->lista.push_back({t, bat});
+        }
+        lv->coda->pronti.store(true, std::memory_order_release);
+        return 0;
+    }
+
+    // uscite audio: una nuova che e' Bluetooth = cuffie collegate (enumera solo quando MMDevAPI segnala un cambio)
     void uscite() {
         IMMDeviceEnumerator* e = enumeratore();
+        if (!e) return;
+        if (!primaUscite && ascolto && !ascolto->cambiate.exchange(false, std::memory_order_relaxed)) return;
         IMMDeviceCollection* col = nullptr;
-        if (!e || FAILED(e->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) return;
+        if (FAILED(e->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) return;
         std::set<std::wstring> ora;
         std::vector<IMMDevice*> nuove;
         UINT n = 0; col->GetCount(&n);
@@ -222,7 +395,9 @@ private:
         for (IMMDevice* d : nuove) { cuffie(d); d->Release(); }
     }
 
+    // la scansione di tutti i dispositivi presenti (SetupDiGetClassDevsW) gira nel pool di thread, mai sul thread UI
     void cuffie(IMMDevice* d) {
+        if (!avviso) return;
         IPropertyStore* ps = nullptr;
         if (FAILED(d->OpenPropertyStore(STGM_READ, &ps)) || !ps) return;
         GUID contenitore{}; bool cc = false;
@@ -239,27 +414,11 @@ private:
         // "Cuffie (AirPods Pro)" -> "AirPods Pro"
         const size_t a = nome.find(L'('), b = nome.rfind(L')');
         if (a != std::wstring::npos && b != std::wstring::npos && b > a + 1) nome = nome.substr(a + 1, b - a - 1);
-        bool bt = false; int bat = -1;
-        static const DEVPROPKEY BATTERIA = {{0x104EA319, 0x6EE2, 0x4701, {0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5}}, 2};
-        static const DEVPROPKEY CONT_DEV = {{0x8c7ed206, 0x3f8a, 0x4827, {0xb3, 0xab, 0xae, 0x9e, 0x1f, 0xae, 0xfc, 0x6c}}, 2};
-        HDEVINFO h = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
-        if (h == INVALID_HANDLE_VALUE) return;
-        SP_DEVINFO_DATA di{}; di.cbSize = sizeof(di);
-        for (DWORD i = 0; SetupDiEnumDeviceInfo(h, i, &di) && i < 5000; i++) {
-            DEVPROPTYPE t = 0; GUID g{};
-            if (!SetupDiGetDevicePropertyW(h, &di, &CONT_DEV, &t, (BYTE*)&g, sizeof(g), nullptr, 0) || t != DEVPROP_TYPE_GUID || g != contenitore) continue;
-            wchar_t ist[512] = L"";
-            SetupDiGetDeviceInstanceIdW(h, &di, ist, 512, nullptr);
-            if (!_wcsnicmp(ist, L"BTHENUM", 7) || !_wcsnicmp(ist, L"BTHLE", 5) || !_wcsnicmp(ist, L"BTHHFENUM", 9)) bt = true;
-            BYTE b8 = 0;
-            if (SetupDiGetDevicePropertyW(h, &di, &BATTERIA, &t, &b8, sizeof(b8), nullptr, 0) && t == DEVPROP_TYPE_BYTE && b8 <= 100) bat = b8;
+        auto* lv = new LavoroCuffie{codaCuffie, contenitore, std::move(nome)};
+        if (!pool::lancia(threadCuffie, lv, THREAD_PRIORITY_BELOW_NORMAL, true)) {
+            threadCuffie(lv);
+            consegnaCuffie();
         }
-        SetupDiDestroyDeviceInfoList(h);
-        if (!bt || !avviso) return;
-        wchar_t t[160];
-        if (bat >= 0) swprintf(t, 160, L"%ls · %d%%", nome.c_str(), bat);
-        else swprintf(t, 160, testi::t(L"%ls · connesse", L"%ls · connected"), nome.c_str());
-        avviso(t, S_CUFFIE, bat, false);
     }
 };
 

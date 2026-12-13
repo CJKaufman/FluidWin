@@ -27,8 +27,8 @@ silmek için üzerine sürükleyebileceğiniz **Geri Dönüşüm Kutusu** bulunu
 Fareyi bir uygulamanın üzerinde tutun: pencerelerinin **canlı önizlemeleri** simgenin arkasından yükselir. Bir
 uygulamaya sağ tıklayarak **komutlarına** ulaşın (yeni pencere, son dosyalar vb.; Windows'un gösterdiklerinin
 aynısı), simgeleri sürükleyerek **yeniden sıralayın** ve görmek istemediğiniz uygulamaları gizleyin. Dock ekranın
-**altında, üstünde, solunda veya sağında** durabilir; masaüstünü göstermek ve pencerelerinizi geri getirmek için
-düğmeleri vardır.
+**altında, üstünde, solunda veya sağında** durabilir (**Alt** tuşunu basılı tutup başka bir kenara sürükleyin);
+masaüstünü göstermek ve pencerelerinizi geri getirmek için düğmeleri vardır.
 
 Birden fazla ekran kullanıyorsanız fareyi diğer ekranın kenarına götürün, dock oraya geçer.
 
@@ -121,7 +121,7 @@ kapanınca Windows imleçleriniz geri gelir. Windows ayarlarının özel imleçl
 ### Ayarlar
 
 Her özellik, basit bölümlere ayrılmış ayarlardan açılıp kapatılabilir. Ayrıca dili (sekiz dil), köşelerin
-biçimini, dock'un yerini ve FluidWin'in kendi duvar kağıtlarından birini de seçersiniz.
+biçimini, dock camının görünümünü ve FluidWin'in kendi duvar kağıtlarından birini de seçersiniz.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="Ayarlar penceresi">

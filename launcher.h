@@ -6,6 +6,36 @@ namespace dock {
 
 // ---- launcher: tutte le app, con la ricerca (tasto Win o icona "App" del dock) ----
 
+// animazioni di FluidWin mentre un dialogo dei giochi e' aperto (le mette fluidwin.cpp, come per i menu)
+inline bool (*animazioniDialogo)() = nullptr;
+inline void (*passoDialogo)() = nullptr;
+
+// Ciclo dei messaggi dei dialoghi dei giochi (Rinomina, chiave API, Proprieta', icona online). Prima era un GetMessage
+// semplice: (1) mentre il dialogo era aperto nessun fotogramma, quindi un'app che si apriva o si riduceva restava
+// trasparente o col genio fermo fino alla chiusura; (2) GetMessage > 0 usciva su WM_QUIT prima del controllo, e "Esci"
+// col dialogo aperto chiudeva il dialogo ma non FluidWin. Ora come i menu: fotogrammi quando servono, WM_QUIT rimesso
+// in coda. Revisione di release 1.6.0
+static void cicloDialogo(const bool& finito) {
+    MSG msg{};
+    struct Conta { Conta() { dialoghiAperti++; } ~Conta() { dialoghiAperti--; } } conta;
+    while (!finito) {
+        if (animazioniDialogo && passoDialogo && animazioniDialogo() && !PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE)) {
+            passoDialogo();
+            continue;
+        }
+        if (!PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 25, QS_ALLINPUT);
+            continue;
+        }
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
 inline DWORD WINAPI Motore::threadIcone(LPVOID p) {
     Motore* m = (Motore*)p;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -76,7 +106,7 @@ inline auto Motore::fermaIcone() -> void {
 
 inline auto Motore::sorgenteIcona(const Voce& v) -> std::wstring {
     if (v.avvio == AVVIO_PILA) return cartellaDownload();   // l'icona della cartella Download
-    if (ePilaPers(v.avvio)) {
+    if (ePilaPers(v.avvio)) {                                 // pila personalizzata: icona scelta, altrimenti quella della cartella
         if (!v.iconaFile.empty() && GetFileAttributesW(v.iconaFile.c_str()) != INVALID_FILE_ATTRIBUTES)
             return v.iconaFile;
         return percorsoPilaPers(v.avvio);
@@ -97,6 +127,7 @@ inline auto Motore::raccogliIcone() -> bool {
         ID2D1Bitmap1* b = ip.ok ? bitmapDaPixel(ip.w, ip.h, ip.px) : nullptr;
         bool presa = false;
         if (ip.lato == 256) {          // dock
+            // (tutte le voci con la stessa icona: piu' pile possono condividere la stessa cartella o lo stesso file)
             for (auto& v : voci) {
                 if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && sorgenteIcona(v) == ip.percorso) {
                     if (presa && b) b->AddRef();
@@ -111,7 +142,7 @@ inline auto Motore::raccogliIcone() -> bool {
             if (!b) b = (ID2D1Bitmap1*)fotoIconaSfondo(ip.percorso);
             cacheIcone[ip.percorso] = b; presa = b != nullptr;
             for (auto& a : appSfondo) if (a.exe == ip.percorso) a.icona = b;
-            pDirty = true; altra.pDirty = true;
+            pDirty = true;
         } else if (ip.lato == 96) {    // launcher
             auto assegna = [&](std::vector<AppL>& el) {
                 for (auto& a : el) {
@@ -133,7 +164,7 @@ inline auto Motore::raccogliIcone() -> bool {
             const std::wstring pre = L"shell:AppsFolder\\";
             if (ip.percorso.rfind(pre, 0) == 0) { iconeN[ip.percorso.substr(pre.size())] = b; presa = true; }
             else if (auto it = iconeNDaExe.find(ip.percorso); it != iconeNDaExe.end()) { iconeN[it->second] = b; presa = true; }
-            pDirty = true; altra.pDirty = true;
+            pDirty = true;
         }
         if (b && !presa) b->Release();
     }
@@ -144,8 +175,6 @@ inline auto Motore::launcherDaDisegnare() const -> bool { return lAperto && (lDi
 
 inline auto Motore::creaLauncher(HINSTANCE inst) -> bool {
     LWBASE = LW = std::ceil(760 * dpi); LH = LHMAX = std::ceil(580 * dpi); LEXTRA = std::ceil(160 * dpi);
-    larghezzaSuperficieLauncher = (UINT)std::clamp((int)(schermo.right - schermo.left), (int)LWBASE, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-    altezzaSuperficieLauncher = (UINT)std::clamp(std::max((int)(LHMAX + LEXTRA), (int)(schermo.bottom - schermo.top)), (int)(LHMAX + LEXTRA), (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     WNDCLASSW wl{}; wl.lpfnWndProc = procLauncher; wl.hInstance = inst; wl.lpszClassName = L"FluidWin.Launcher";
     wl.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wl);
@@ -153,7 +182,18 @@ inline auto Motore::creaLauncher(HINSTANCE inst) -> bool {
                                WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
     vetroLauncher = creaVetro(inst);
     BOOL niente = TRUE; DwmSetWindowAttribute(launcher, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
+    if (!superficieLauncher()) return false;
+    DragAcceptFiles(launcher, TRUE);
+    return true;
+}
+
+// swap chain, DirectComposition e bersaglio Direct2D del launcher sulla device del dock (all'avvio e cambiando scheda)
+inline auto Motore::superficieLauncher() -> bool {
     // ogni passo puo' fallire: false (niente launcher), mai un puntatore nullo usato dopo (audit FW-AUDIT-004)
+    // la superficie copre il launcher dalla grandezza naturale fino al dock piu' largo (larghezza dello schermo), cosi'
+    // la pagina App puo' riempire il vetro del dock senza ricreare la swap chain
+    larghezzaSuperficieLauncher = (UINT)std::clamp((int)(schermo.right - schermo.left), (int)LWBASE, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+    altezzaSuperficieLauncher = (UINT)std::clamp(std::max((int)(LHMAX + LEXTRA), (int)(schermo.bottom - schermo.top)), (int)(LHMAX + LEXTRA), (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; IDXGIFactory2* fab = nullptr;
     HRESULT hr = dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd);
     if (SUCCEEDED(hr)) hr = dd->GetAdapter(&ad);
@@ -178,7 +218,6 @@ inline auto Motore::creaLauncher(HINSTANCE inst) -> bool {
     D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                                                          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     dc->CreateBitmapFromDxgiSurface(sup, &bp, &bersaglioL); sup->Release();
-    if (bersaglioL) DragAcceptFiles(launcher, TRUE);
     return bersaglioL != nullptr;
 }
 
@@ -216,6 +255,7 @@ inline auto Motore::applicaTutteApp(std::vector<AppL> nuove) -> void {
     }
     for (auto& a : tutteApp) if (!a.icona && !a.provata && (!mostraGiochi || !appartieneAiGiochi(a))) { a.provata = true; chiediIcona(sorgenteIconaL(a), 96); }
     if (registro) { char b[64]; snprintf(b, 64, "launcher: %d app", (int)tutteApp.size()); scrivi(b); }
+    if (appRilette) appRilette();
 }
 
 inline auto Motore::elencaTutteApp() -> std::vector<AppL> {
@@ -351,11 +391,10 @@ static inline bool leggiStringaJson(const std::wstring& txt, size_t& i, std::wst
     while (i < txt.size() && txt[i] != L'"') {
         if (txt[i] == L'\\' && i + 1 < txt.size()) {
             const wchar_t c = txt[i + 1];
-            if (c == L'"' || c == L'\\' || c == L'/') out.push_back(c);
-            else if (c == L'n') out.push_back(L'\n');
+            if (c == L'n') out.push_back(L'\n');
             else if (c == L'r') out.push_back(L'\r');
             else if (c == L't') out.push_back(L'\t');
-            else out.push_back(c);
+            else out.push_back(c);   // (\" \\ \/ e gli altri: il carattere stesso)
             i += 2;
         } else {
             out.push_back(txt[i++]);
@@ -788,7 +827,10 @@ static inline std::string httpPrendi(const std::wstring& url, const std::wstring
     uc.lpszUrlPath = path.data();
     uc.dwUrlPathLength = (DWORD)path.size();
     if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &uc)) return {};
-    if (uc.nScheme != INTERNET_SCHEME_HTTPS && uc.nScheme != INTERNET_SCHEME_HTTP) return {};
+    // solo https: gli indirizzi delle immagini arrivano dentro le risposte (SteamGridDB, Steam), e uno http si scaricava
+    // in chiaro, sostituibile da chi sta sulla rete (Wi-Fi pubblico) con un file da far decodificare a WIC dentro
+    // FluidWin. Le risposte vere danno sempre https (revisione di release 1.6.0)
+    if (uc.nScheme != INTERNET_SCHEME_HTTPS) return {};
 
     struct HttpGuard {
         HINTERNET s = nullptr, c = nullptr, r = nullptr;
@@ -804,9 +846,11 @@ static inline std::string httpPrendi(const std::wstring& url, const std::wstring
     WinHttpSetTimeouts(h.s, 5000, 5000, 8000, 12000);
     h.c = WinHttpConnect(h.s, host, uc.nPort, 0);
     if (!h.c) return {};
-    const DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
-    h.r = WinHttpOpenRequest(h.c, L"GET", path.data(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    h.r = WinHttpOpenRequest(h.c, L"GET", path.data(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!h.r) return {};
+    // e nessun reindirizzamento da https a http (e' gia' il comportamento di WinHTTP: detto, non sottinteso)
+    DWORD politica = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    if (!WinHttpSetOption(h.r, WINHTTP_OPTION_REDIRECT_POLICY, &politica, sizeof(politica))) return {};
 
     const std::wstring hdr = bearer.empty() ? L"" : (L"Authorization: Bearer " + bearer + L"\r\n");
     const BOOL okSend = WinHttpSendRequest(
@@ -875,7 +919,7 @@ static inline std::wstring migliorUrlInDataJson(const std::wstring& txt) {
     std::wstring migliore;
     int migliorPunti = 0;
     auto valuta = [](const std::wstring& u) -> int {
-        if (u.rfind(L"https://", 0) != 0 && u.rfind(L"http://", 0) != 0) return 0;
+        if (u.rfind(L"https://", 0) != 0) return 0;   // (solo https: vedi httpPrendi)
         const size_t q = u.find_first_of(L"?#");
         const std::wstring base = minuscolo(q == std::wstring::npos ? u : u.substr(0, q));
         if (finisceCon(base, L".png") || finisceCon(base, L".ico")) return 3;
@@ -1027,7 +1071,7 @@ struct CandidatoIcona {
 };
 
 static inline int punteggioUrlIcona(const std::wstring& u) {
-    if (u.rfind(L"https://", 0) != 0 && u.rfind(L"http://", 0) != 0) return 0;
+    if (u.rfind(L"https://", 0) != 0) return 0;   // (solo https: vedi httpPrendi)
     const size_t q = u.find_first_of(L"?#");
     const std::wstring base = minuscolo(q == std::wstring::npos ? u : u.substr(0, q));
     if (finisceCon(base, L".png") || finisceCon(base, L".ico")) return 3;
@@ -1549,7 +1593,7 @@ inline auto Motore::elencaTuttiGiochi() -> std::vector<AppL> {
                 else if (!_wcsicmp(k.c_str(), L"installdir")) installdir = std::move(v);
             }
             if (appid.empty() || appid == L"228980") continue;
-            const std::wstring cart = installdir.empty() ? L"" : normalizzaPercorso(apps + L"\\common\\" + installdir);
+            const std::wstring cart = installdir.empty() ? L"" : normalizzaPercorso(std::wstring(apps).append(L"\\common\\").append(installdir));
             AppL& cur = steam[minuscolo(appid)];
             if (cur.avvio.empty()) cur.avvio = L"steam://rungameid/" + appid;
             if (cur.nome.empty()) cur.nome = !name.empty() ? name : installdir;
@@ -1633,13 +1677,13 @@ inline auto Motore::elencaTuttiGiochi() -> std::vector<AppL> {
                 AppL a;
                 a.nome = displayName;
                 if (!ns.empty() && !cid.empty())
-                    a.avvio = L"com.epicgames.launcher://apps/" + ns + L"%3A" + cid + L"%3A" + appName + L"?action=launch&silent=true";
+                    a.avvio = std::wstring(L"com.epicgames.launcher://apps/").append(ns).append(L"%3A").append(cid).append(L"%3A").append(appName).append(L"?action=launch&silent=true");
                 else
-                    a.avvio = L"com.epicgames.launcher://apps/" + appName + L"?action=launch&silent=true";
+                    a.avvio = std::wstring(L"com.epicgames.launcher://apps/").append(appName).append(L"?action=launch&silent=true");
                 a.cartella = installLoc;
                 coperte.insert(minuscolo(installLoc));
                 if (!launchExe.empty()) {
-                    const std::wstring cand = normalizzaPercorso(installLoc + L"\\" + launchExe);
+                    const std::wstring cand = normalizzaPercorso(std::wstring(installLoc).append(L"\\").append(launchExe));
                     if (esisteFile(cand)) a.iconaFile = cand;
                 }
                 if (a.iconaFile.empty()) a.iconaFile = trovaExeGioco(installLoc);
@@ -2209,20 +2253,23 @@ inline auto Motore::prendiFuoco(HWND w) -> void {
 inline auto Motore::apriLauncher(bool giochi) -> void {
     if (!attivo) return;
     if (nascostoSchermoIntero) schermoIntero(false);
+    // Elenchi non ancora pronti (aperto subito dopo l'avvio): si leggono in sottofondo e le voci compaiono appena
+    // arrivano (applicaTutteApp e applicaTuttiGiochi rifanno il filtro anche a launcher aperto). Leggerli qui, nel
+    // thread principale, fermava tutto: 1 s sul portatile di un utente (165 app, "leggiTutteApp 1046.9 ms"), e
+    // l'elenco dei giochi in piu' scorre le librerie di Steam e le cartelle dei giochi su ogni disco
     auto caricaElenco = [&](bool g) {
         if (g) {
             lOrdineRecenti = leggiOrdineRecenti();
             giroGiochiAttivi = 0;
-            if (tuttiGiochi.empty()) leggiTuttiGiochi(true);
+            if (tuttiGiochi.empty()) leggiTuttiGiochi();
             else {
                 ordinaGiochi();
                 aggiornaGiochiInEsecuzione();
                 if (adesso() - gLetto > 600) leggiTuttiGiochi();
             }
         } else {
-            if (mostraGiochi && tuttiGiochi.empty()) leggiTuttiGiochi(true);
-            if (tutteApp.empty()) leggiTutteApp(true);
-            else if (adesso() - lLetto > 600) leggiTutteApp();
+            if (mostraGiochi && tuttiGiochi.empty()) leggiTuttiGiochi();
+            if (tutteApp.empty() || adesso() - lLetto > 30) leggiTutteApp();   // (30 s: vedi elencoApp)
         }
     };
     auto aggiornaAncora = [&](bool g) {
@@ -2274,6 +2321,7 @@ inline auto Motore::apriLauncher(bool giochi) -> void {
     lModoGiochi = giochi;
     lSopraOrdine = false;
     caricaElenco(giochi);
+    // centro di controllo aperto: prima si chiude lui, poi (TIMER_DOPO) si apre il launcher; mai uno sopra l'altro
     if (!nessunaScheda()) { if (dopo != 1) { chiudiTutte(); apriDopo(1, giochi ? 1 : 0); } return; }
     primaDelLauncher = GetForegroundWindow();
     query.clear(); filtra(); lSopra = -1; lScroll = 0; lFileH = 0;   // (la sezione dei file riparte chiusa)
@@ -2303,11 +2351,12 @@ inline auto Motore::apriLauncher(bool giochi) -> void {
     rettLauncher = {x0, y0, x0 + (int)LW, y0 + (int)LH};
     aggiornaAncora(giochi);
     // Come il centro di controllo: se il dock ha il suo vetro, e' lui ad allargarsi fino a diventare il launcher (niente
-    // vetro a parte che cresce dall'icona). Senza (vetro non disponibile o disattivato) resta la crescita dall'icona App
-    launcherDalDock = uiPannelliDock && vetro && !IsRectEmpty(&baseVetroCentro);
+    // vetro a parte che cresce dall'icona). Senza (vetro non disponibile) resta la crescita dall'icona App
+    launcherDalDock = vetro && !IsRectEmpty(&baseVetroCentro);
     lColonneFisse = 6;
     if (launcherDalDock) {
         lScala = 1; lVel = 0; lAlfa = 1; lK = 0;
+        // colonne fissate sulla larghezza del dock a riposo: non cambiano mentre il vetro si allarga
         if (!verticale()) {
             float totRiposo = 0;
             disponi(std::vector<float>(voci.size(), S), &totRiposo);
@@ -2400,14 +2449,24 @@ inline auto Motore::posizionaLauncher() -> void {
         aperturaVetroCentro = lK;
         metaVetroCentro = r;
         applicaVetroCentro();
-        RECT cur{};
+        RECT cur{};   // (la finestra segue il vetro solo se e' cambiato: niente ridisegno inutile, niente sfarfallio)
         if (!GetWindowRect(launcher, &cur) || !EqualRect(&cur, &r))
             SetWindowPos(launcher, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
         const float u = float(std::clamp((lK - 0.64) / 0.36, 0.0, 1.0));
         visualL->SetTransform(D2D1::Matrix3x2F::Identity());
         effettoL->SetOpacity(u * u * (3 - 2 * u));
-        visualL->SetClip(D2D1::RectF(float(std::max(0L, rettVetro.left - r.left)), float(std::max(0L, rettVetro.top - r.top)),
-                                     float(std::max(0L, rettVetro.right - r.left)), float(std::max(0L, rettVetro.bottom - r.top))));
+        if (vetroComposto && sfondoDock.modalitaLiquidaAttiva()) {
+            // Liquid Glass: rettVetro e' tutto l'ingombro dell'animazione fin dal primo fotogramma e non ritaglia piu'
+            // niente; si ritaglia sulla bolla che sta salendo, come il centro di controllo (posizionaPannello). Senza,
+            // nell'ultimo tratto la griglia compariva fuori dal vetro (revisione di Gemini 1.3, 29/11)
+            const D2D1_RECT_F bolla = vetroliquido::rettangoloBolla(ultimeCostantiLiquide);
+            const float ox = float(origineScenaLiquida.x - r.left), oy = float(origineScenaLiquida.y - r.top);
+            visualL->SetClip(D2D1::RectF(std::max(0.0f, bolla.left + ox), std::max(0.0f, bolla.top + oy),
+                                         std::max(0.0f, bolla.right + ox), std::max(0.0f, bolla.bottom + oy)));
+        } else {
+            visualL->SetClip(D2D1::RectF(float(std::max(0L, rettVetro.left - r.left)), float(std::max(0L, rettVetro.top - r.top)),
+                                         float(std::max(0L, rettVetro.right - r.left)), float(std::max(0L, rettVetro.bottom - r.top))));
+        }
         dcomp->Commit();
         return;
     }
@@ -2519,6 +2578,35 @@ inline auto Motore::alternaPreferitoGioco(const AppL& a) -> void {
     lDirty = true;
 }
 
+// Cartella del gioco per riconoscerne i processi ("in esecuzione", "Chiudi"): ogni exe sotto di essa e' del gioco.
+// Vuota (si confronta solo l'exe) per i giochi aggiunti a mano, la cui cartella e' quella dell'exe e puo' contenere
+// altro (D:\Giochi\gioco.exe: "Chiudi" chiudeva tutti i giochi di D:\Giochi), e per le cartelle di sistema o troppo in
+// alto (explorer.exe trascinato nei giochi: cartella C:\Windows, e "Chiudi" mandava WM_CLOSE al desktop). Revisione di
+// release 1.6.0
+static inline std::wstring prefissoCartellaGioco(const std::wstring& cartella, bool manuale) {
+    if (manuale || cartella.empty()) return L"";
+    std::wstring p = minuscolo(normalizzaPercorso(cartella));
+    if (p.empty()) return L"";
+    if (p.back() != L'\\') p.push_back(L'\\');
+    if (p.size() <= 3) return L"";   // radice di un disco
+    const auto vieta = [&](REFKNOWNFOLDERID id, bool ancheDentro) {
+        PWSTR k = nullptr;
+        bool si = false;
+        if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &k)) && k) {
+            std::wstring c = minuscolo(normalizzaPercorso(k));
+            if (!c.empty() && c.back() != L'\\') c.push_back(L'\\');
+            si = p == c || (ancheDentro && p.compare(0, c.size(), c) == 0);
+        }
+        CoTaskMemFree(k);
+        return si;
+    };
+    if (vieta(FOLDERID_Windows, true) || vieta(FOLDERID_ProgramFiles, false) || vieta(FOLDERID_ProgramFilesX86, false) ||
+        vieta(FOLDERID_ProgramData, false) || vieta(FOLDERID_Profile, false) || vieta(FOLDERID_LocalAppData, false) ||
+        vieta(FOLDERID_RoamingAppData, false))
+        return L"";
+    return p;
+}
+
 inline auto Motore::aggiornaGiochiInEsecuzione() -> void {
     if (tuttiGiochi.empty()) return;
     const auto processi = elencaProcessiAttivi();
@@ -2528,11 +2616,7 @@ inline auto Motore::aggiornaGiochiInEsecuzione() -> void {
         const bool isExe = finisceCon(g.avvio, L".exe");
         const std::wstring avvMin = isExe ? minuscolo(normalizzaPercorso(g.avvio)) : L"";
         const bool checkExe = isExe && !avvMin.empty() && !finisceCon(avvMin, L"\\riotclientservices.exe");
-        std::wstring prefCart;
-        if (!g.cartella.empty()) {
-            prefCart = minuscolo(normalizzaPercorso(g.cartella));
-            if (!prefCart.empty() && prefCart.back() != L'\\') prefCart.push_back(L'\\');
-        }
+        const std::wstring prefCart = prefissoCartellaGioco(g.cartella, g.manuale);
         for (const auto& [pid, pExe] : processi) {
             if (checkExe && pExe == avvMin) { trovato = pid; break; }
             if (!prefCart.empty() && pExe.size() > prefCart.size() && pExe.compare(0, prefCart.size(), prefCart) == 0) {
@@ -2554,11 +2638,7 @@ inline auto Motore::chiudiGiocoInEsecuzione(const AppL& a, bool forza) -> void {
     const bool isExe = finisceCon(a.avvio, L".exe");
     const std::wstring avvMin = isExe ? minuscolo(normalizzaPercorso(a.avvio)) : L"";
     const bool checkExe = isExe && !avvMin.empty() && !finisceCon(avvMin, L"\\riotclientservices.exe");
-    std::wstring prefCart;
-    if (!a.cartella.empty()) {
-        prefCart = minuscolo(normalizzaPercorso(a.cartella));
-        if (!prefCart.empty() && prefCart.back() != L'\\') prefCart.push_back(L'\\');
-    }
+    const std::wstring prefCart = prefissoCartellaGioco(a.cartella, a.manuale);
     for (const auto& [pid, pExe] : processi) {
         if ((checkExe && pExe == avvMin) ||
             (!prefCart.empty() && pExe.size() > prefCart.size() && pExe.compare(0, prefCart.size(), prefCart) == 0)) {
@@ -2695,6 +2775,37 @@ inline auto Motore::menuApp(int i, POINT pt) -> void {
     cm->Release();
 }
 
+// Collegamento .lnk che punta a un file che non c'e' piu'. Solo quelli con un percorso: quelli delle app dello Store
+// (lista di ID, nessun percorso) e quelli che non si leggono non contano come morti, per non sovrascriverli
+static bool collegamentoMorto(const std::wstring& lnk) {
+    bool morto = false;
+    IShellLinkW* sl = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return false;
+    IPersistFile* pf = nullptr;
+    if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) {
+        wchar_t dest[MAX_PATH] = L"";
+        if (sl->GetPath(dest, MAX_PATH, nullptr, SLGP_RAWPATH) == S_OK && dest[0]) {
+            wchar_t esp[MAX_PATH] = L"";
+            const DWORD k = ExpandEnvironmentStringsW(dest, esp, MAX_PATH);
+            const wchar_t* p = (k && k <= MAX_PATH) ? esp : dest;
+            // morto solo se il file manca davvero: non su un percorso di rete, e su un'unita' che c'e' (una chiavetta
+            // scollegata o un server spento non sono un'app disinstallata: il collegamento resta, Codex
+            // R20261210-160357-S1). Gli altri errori (non pronta, accesso negato...) non contano
+            const bool rete = p[0] == L'\\' && p[1] == L'\\';
+            wchar_t radice[MAX_PATH] = L"";
+            wcsncpy(radice, p, MAX_PATH - 1);
+            const bool unita = !rete && PathStripToRootW(radice) && GetFileAttributesW(radice) != INVALID_FILE_ATTRIBUTES;
+            if (unita && GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) {
+                const DWORD e = GetLastError();
+                morto = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+            }
+        }
+    }
+    if (pf) pf->Release();
+    sl->Release();
+    return morto;
+}
+
 // Collegamento nella cartella delle app fisse della barra (quella che legge il dock)
 inline auto Motore::aggiungiAlDock(const std::wstring& nome, const std::wstring& exe, const std::wstring& id, const std::wstring& avvio, const std::wstring& icona, const std::wstring& argomenti) -> void {
     wchar_t cart[MAX_PATH];
@@ -2702,13 +2813,19 @@ inline auto Motore::aggiungiAlDock(const std::wstring& nome, const std::wstring&
     std::wstring n = nome;
     for (auto& c : n) if (wcschr(L"\\/:*?\"<>|", c)) c = L'_';
     const std::wstring file = std::wstring(cart) + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\" + n + L".lnk";
-    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) return;   // gia' nel dock
+    // gia' nel dock, a meno che il collegamento sia morto: un'app aggiornata che cambia cartella lascia "Nome.lnk" verso
+    // l'exe vecchio, il dock lo scarta e prima non si riusciva piu' ad aggiungerla (#61, Arke)
+    if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES && !collegamentoMorto(file)) return;
     IShellLinkW* sl = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) return;
     bool ok = false;
-    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES)
-        ok = SUCCEEDED(sl->SetPath(exe.c_str()));
-    else {   // app dello Store o collegamento URI: il collegamento punta al PIDL
+    if (avvio.rfind(L"shell:", 0) != 0 && !exe.empty() && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        // come quando si fissa un exe alla barra di Windows: con la sua cartella di lavoro (senza, l'app partiva in
+        // quella di chi apriva il collegamento, #39)
+        const std::wstring vero = percorsoVero(exe);
+        ok = SUCCEEDED(sl->SetPath(vero.c_str()));
+        if (ok) sl->SetWorkingDirectory(cartellaDi(vero).c_str());
+    } else {   // app dello Store o collegamento URI: il collegamento punta al PIDL (o voce della cartella App)
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (SUCCEEDED(SHParseDisplayName(avvio.c_str(), nullptr, &pidl, 0, nullptr))) { ok = SUCCEEDED(sl->SetIDList(pidl)); CoTaskMemFree(pidl); }
     }
@@ -3335,15 +3452,7 @@ inline auto Motore::dialogoTestoVetro(const std::wstring& titolo, const std::wst
         SetTimer(dlg.v.fin, 2, 16, nullptr);
         InvalidateRect(dlg.v.fin, nullptr, FALSE);
 
-        MSG msg{};
-        while (!dlg.finito && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        cicloDialogo(dlg.finito);
 
         if (dlg.confermato) {
             out = DialogoTesto::trim(dlg.testo);
@@ -3961,15 +4070,7 @@ inline auto Motore::opzioniGioco(const AppL& a) -> void {
         SetTimer(dlg.v.fin, 2, 16, nullptr);
         InvalidateRect(dlg.v.fin, nullptr, FALSE);
 
-        MSG msg{};
-        while (!dlg.finito && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        cicloDialogo(dlg.finito);
 
         if (dlg.confermato) {
             const std::wstring chiave = chiaveGioco(a);
@@ -4637,15 +4738,7 @@ inline auto Motore::scegliIconaOnline(const AppL& a) -> void {
         SetTimer(dlg.v.fin, 2, 16, nullptr);
         dlg.avviaRicerca();
 
-        MSG msg{};
-        while (!dlg.finito && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage((int)msg.wParam);
-                break;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        cicloDialogo(dlg.finito);
 
         KillTimer(dlg.v.fin, 2);
         EnableWindow(launcher, TRUE);
@@ -5064,8 +5157,7 @@ inline auto Motore::renderLauncher() -> bool {
             // ogni volta il ritardo dell'animazione, e lo scorrimento andava oltre e rimbalzava (R20261119-195720-S2).
             // Solo per una scelta fatta con la tastiera: rotella e barra hanno la precedenza (R20261119-195720-S1)
             if (lSelTastiera && !query.empty() && lSelFile < 0 && lSel >= 0 && lSel < (int)filtrate.size()) {
-                const int cols = std::max(1, (int)lColonne());
-                const int numeroRiga = lSel / cols;
+                const int numeroRiga = lSel / std::max(1, (int)lColonne());   // (divisione intera voluta: la riga della griglia)
                 const double alto = lGrigliaBottom() - lGrigliaTop(), riga = numeroRiga * (double)lCellaH();
                 lScrollObj = std::max(riga + lCellaH() - alto, std::min(lScrollObj, riga));   // (non clamp: con una griglia piu' bassa di una riga il minimo supererebbe il massimo)
             }
@@ -5076,12 +5168,14 @@ inline auto Motore::renderLauncher() -> bool {
     if (sc != lScroll) { lScroll = sc; anim = true; }
     raccogliIcone();   // (quelle che arrivano dal thread rimettono lDirty)
 
-    const bool scuro = (launcherDalDock && !coloreAuto) ? fondoScuro : temaScuro();
+    // (nato dal dock: chiaro o scuro come il vetro del dock, vedi vetroScuro; altrimenti come il tema e il suo vetro)
+    const bool scuro = launcherDalDock ? kScuroVetro() > 0.5 : temaScuro();
+    if (launcherDalDock && vetroInTransizione()) anim = true;
     const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f);
     dc->SetTarget(bersaglioL);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
-    if (!launcherDalDock || !vetroComposto) disegnaFondo({0.5f, 0.5f, LW - 0.5f, LH - 0.5f}, scuro);   // (nato dal dock con vetro composto il fondo e' il vetro del dock)
+    if (!launcherDalDock) disegnaFondo({0.5f, 0.5f, LW - 0.5f, LH - 0.5f}, scuro);   // (nato dal dock il fondo e' il vetro del dock)
 
     // pulsante di accensione (sospendi, riavvia, arresta, blocca, disconnetti) a destra della ricerca
     {
@@ -5183,7 +5277,8 @@ inline auto Motore::renderLauncher() -> bool {
         pennello->SetColor(ink);
         scrivi(a.nome, fmtNome, {r.left + 6 * dpi, ri.bottom + 6 * dpi, r.right - 6 * dpi, ri.bottom + 24 * dpi});
     }
-    if (filtrate.empty()) {
+    // (elenco ancora in lettura in sottofondo: niente "nessuna app", le voci arrivano tra poco)
+    if (filtrate.empty() && (lModoGiochi ? !lavoroGiochi : !tutteApp.empty())) {
         pennello->SetColor({ink.r, ink.g, ink.b, 0.5f});
         scrivi(lModoGiochi ? testi::t(L"Nessun gioco trovato · clicca + o trascina qui un gioco", L"No games found · click + or drop a game here")
                            : testi::t(L"Nessuna app trovata", L"No apps found"),
@@ -5298,6 +5393,9 @@ inline LRESULT CALLBACK Motore::procLauncher(HWND h, UINT m, WPARAM w, LPARAM l)
         }
         case WM_DROPFILES: {
             HDROP hd = (HDROP)w;
+            // con i giochi spenti (di serie) un .exe trascinato sul launcher non diventa un gioco: prima passava alla
+            // vista Giochi, che senza il suo pulsante nel dock non si ritrova (revisione di release 1.6.0)
+            if (!d->mostraGiochi) { DragFinish(hd); return 0; }
             const UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
             bool aggiunto = false;
             for (UINT i = 0; i < n; i++) {
@@ -5365,7 +5463,7 @@ inline LRESULT CALLBACK Motore::procLauncher(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (OpenClipboard(h)) {
                     if (HANDLE g = GetClipboardData(CF_UNICODETEXT)) {
                         if (const wchar_t* t = (const wchar_t*)GlobalLock(g)) {
-                            for (const wchar_t* c = t; *c && *c != L'\r' && *c != L'\n' && d->query.size() < 100; c++) if (*c >= 32) d->query += *c;
+                            testi::primaRiga(t, GlobalSize(g) / sizeof(wchar_t), d->query, 100);
                             GlobalUnlock(g);
                         }
                     }

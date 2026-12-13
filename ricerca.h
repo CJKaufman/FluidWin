@@ -571,6 +571,14 @@ public:
 
     bool aperta() const { return apertaOra; }
 
+    // l'elenco delle app e' stato riletto mentre la ricerca e' aperta: le app appena installate entrano nei risultati
+    // (prima restava quello letto all'apertura, e la rilettura arrivava solo alla ricerca dopo)
+    void appNuove(std::vector<std::pair<std::wstring, std::wstring>> nuove) {
+        if (!apertaOra || !v.fin) return;   // (chiusa: si legge alla prossima apertura)
+        app = std::move(nuove);
+        componi();
+    }
+
     void apri() {
         if (apertaOra) { chiudi(); return; }
         if (!v.fin) {
@@ -583,11 +591,14 @@ public:
         const RECT a = vetro::areaPrincipale();
         v.dpi = vetro::dpiMonitor(MonitorFromPoint({a.left, a.top}, MONITOR_DEFAULTTOPRIMARY));
         const float d = v.dpi;
+        // Riaprendo dopo un cambio di scala, i formati in pixel della prima apertura non valgono piu'.
+        if (fDpi != d) for (auto** f : {&fTesto, &fTitolo, &fSotto, &fSezione}) if (*f) { (*f)->Release(); *f = nullptr; }
         if (!fTesto) {
             fTesto = v.formato(21 * d);
             fTitolo = v.formato(14 * d, DWRITE_FONT_WEIGHT_MEDIUM);
             fSotto = v.formato(11.5f * d);
             fSezione = v.formato(11 * d, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+            fDpi = d;
         }
         app = elencoApp ? elencoApp() : std::vector<std::pair<std::wstring, std::wstring>>{};
         testo.clear(); risultati.clear(); file.clear(); sel = 0; sopra = -1; selUtente = false; saltaBasso = false;
@@ -719,6 +730,7 @@ public:
 private:
     vetro::Finestra v;
     IDWriteTextFormat *fTesto = nullptr, *fTitolo = nullptr, *fSotto = nullptr, *fSezione = nullptr;
+    float fDpi = 0;
     std::wstring testo;
     std::vector<std::pair<std::wstring, std::wstring>> app;
     std::vector<Risultato> risultati, file;
@@ -997,15 +1009,23 @@ private:
         const Risultato r = risultati[i];
         chiudi(false);
         switch (r.tipo) {
-            case T_CALCOLO:
-                if (!r.azione.empty() && OpenClipboard(v.fin)) {
-                    EmptyClipboard();
-                    const size_t n = (r.azione.size() + 1) * sizeof(wchar_t);
-                    if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n)) { memcpy(GlobalLock(g), r.azione.c_str(), n); GlobalUnlock(g); SetClipboardData(CF_UNICODETEXT, g); }
-                    CloseClipboard();
+            case T_CALCOLO: {
+                // Il blocco pronto prima di svuotare gli appunti: un errore di memoria conserva la copia precedente.
+                const size_t n = (r.azione.size() + 1) * sizeof(wchar_t);
+                if (!r.azione.empty()) if (HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n)) {
+                    bool ceduto = false;
+                    if (void* p = GlobalLock(g)) {
+                        memcpy(p, r.azione.c_str(), n); GlobalUnlock(g);
+                        if (OpenClipboard(v.fin)) {
+                            if (EmptyClipboard()) ceduto = SetClipboardData(CF_UNICODETEXT, g) != nullptr;
+                            CloseClipboard();
+                        }
+                    }
+                    if (!ceduto) GlobalFree(g);   // Windows diventa proprietario solo se SetClipboardData riesce
                 }
                 if (primaDi && IsWindow(primaDi)) SetForegroundWindow(primaDi);
                 break;
+            }
             case T_AZIONE:
                 if (r.azione.rfind(L"*url:", 0) == 0) {
                     ShellExecuteW(nullptr, L"open", r.azione.c_str() + 5, nullptr, nullptr, SW_SHOWNORMAL);

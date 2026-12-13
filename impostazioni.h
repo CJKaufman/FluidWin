@@ -8,6 +8,7 @@
 #include "sfondi.h"
 #include "widget_plugin.h"
 #include "github.h"
+#include "menu.h"     // tendine dello stile dei menu e delle anteprime
 #include <shellapi.h>   // DragAcceptFiles: il pacchetto di cursori si trascina nella finestra
 #include <windowsx.h>
 #include <commdlg.h>   // ChooseColorW: il colore del dock scelto a piacere
@@ -28,9 +29,16 @@ inline constexpr ScalaCursore ICONE{32, 64, 2, 42}, DISTANZA{2, 24, 2, 6};
 struct Valori {
     bool avvio = false;           // FluidWin si apre all'accesso a Windows (sta nel registro di Windows, vedi avvioAttivo)
     bool gelatina = true;         // finestre "di gelatina" quando si trascinano
+    // contenuto vivo (Windows.Graphics.Capture) in gelatina, apertura e genio del ripristino. Spento di serie: ogni
+    // sessione di cattura lascia al processo un'immagine della finestra che Windows non libera fino all'uscita (B2
+    // dello stress test della 1.5.0, ~2 MB per una finestra 900x600, ~15 MB a schermo intero); spento, la gelatina
+    // diventa una tavola del colore della finestra col logo di FluidWin
+    bool diretta = false;
     bool genio = true;            // riduzione e ripristino animati (con il genio o con la caduta, vedi riduzione)
     int riduzione = 0;            // 0 genio (la finestra si deforma), 1 caduta nel dock (riquadro che cade dietro le icone)
     int angoli = 0;               // angoli di dock, notch, pannelli e finestre di FluidWin: 0 arrotondati, 1 poco, 2 squadrati (raggio.h)
+    int stileMenu = 0;            // menu (tasto destro, dock...): 0 classica, 1 goccia, 2 capsule, 3 isola (menu.h, menu::stile)
+    int stileAnteprime = 2;       // anteprime sul dock: 0 classiche, 1 piedistallo, 2 ventaglio (di serie), 3 elenco (anteprime.h)
     bool chiusura = true;         // finestre che si rimpiccioliscono e svaniscono quando si chiudono
     bool apertura = true;         // finestre aperte fuori dal dock (Start, ricerca...) che crescono dal centro
     bool onda = true;             // onda di luce multicolore sui bordi dello schermo quando si apre la ricerca
@@ -38,15 +46,17 @@ struct Valori {
     bool angolo = true;           // panoramica col mouse nell'angolo in alto a sinistra
     bool tastoWin = true;         // il tasto Win da solo apre il launcher delle app (al posto dello Start)
     bool winTab = true;           // Alt+Tab apre la panoramica di FluidWin (fino alla 1.2.0 era Win+Tab: il nome e' rimasto)
+    bool ridotteAltTab = true;    // nella panoramica anche le finestre ridotte a icona, come tessere con l'icona dell'app (#53)
     bool winS = true;             // Win+Tab apre la ricerca di FluidWin (il nome nel registro e' rimasto WinS)
     bool winV = true;             // Win+V apre gli appunti in vetro di FluidWin
     bool banner = false;          // banner delle notifiche di FluidWin (spegne quelli di Windows, app per app)
     bool menuDestro = true;       // menu del tasto destro di FluidWin su desktop ed Esplora file (destro.h)
     bool notch = true;            // il notch in alto al centro sempre visibile (spento: a scomparsa, scende solo per volume, notifiche e avvisi; musica e timer nel dock)
     bool oraDock = false;         // ora e data in fondo al dock, dopo il centro di controllo
+    bool ora12 = false;           // ora a 12 ore con AM/PM (issue #60; di serie come in Windows, vedi leggi)
+    int notchDimensione = 1;      // dimensione del notch: 0 piccolo, 1 normale, 2 grande (issue #48)
     int dockLato = 0;             // bordo del dock: 0 in basso, 1 in alto, 2 a sinistra, 3 a destra (1.3.0, Fase 3; il notch va in basso col dock in alto)
     bool dockAuto = true;         // dock a scomparsa sotto le finestre ingrandite o che lo coprono
-    bool dockGioco = true;        // nasconde del tutto il dock durante i giochi (non risale dal bordo)
     int dockSfocatura = SFOCATURA.predefinito;    // raggio in pixel a 96 DPI
     int dockOpacita = OPACITA_TINTA.predefinito;  // copertura della tinta sullo sfondo, in percento
     int dockSaturazione = SATURAZIONE.predefinito;
@@ -56,12 +66,8 @@ struct Valori {
     DWORD dockColore = 0;         // colore del fondo del dock: 0 automatico (tema), altrimenti 0x01RRGGBB
     bool dockSpazio = false;      // le finestre ingrandite si fermano sopra il dock (spazio riservato, come la barra di Windows)
     bool dockSchermi = true;      // il dock segue il mouse sul bordo in basso degli altri schermi (spento: resta sul principale)
-    bool dockGiochi = true;       // pulsante Giochi nel dock accanto a quello delle app
+    bool dockGiochi = false;      // pulsante Giochi nel dock accanto a quello delle app (spento di serie, scelta dell'utente)
     bool dockAnteprime = true;    // anteprime delle finestre col mouse fermo su un'icona del dock (issue #24)
-    bool uiVetroComposto = true;      // vetro del dock composto dal compositor (spento: acrilico classico di Windows)
-    bool uiPannelliDock = true;       // centro di controllo e launcher dal vetro del dock (spento: finestre separate)
-    bool uiImpostazioniCentro = true; // impostazioni integrate nel centro di controllo (spento: finestra separata)
-    bool uiLineeFinestre = true;      // lineette per finestre aperte (spento: singolo pallino classico)
     bool dockAI = false;          // icona Monitor AI nel dock
     bool aiNascondiCLI = false;   // nasconde dal dock i terminali con chat AI e li minimizza in AI Monitor
     bool dockLogi = false;        // widget Logitech G HUB nel dock
@@ -78,12 +84,6 @@ struct Valori {
     bool affianca = true;         // affiancamento di FluidWin al posto dello Snap di Windows (affianca.h)
     int lingua = 0;               // lingua dell'interfaccia (testi::Lingua, 0..N_LINGUE-1)
     std::wstring cursore;         // pacchetto di cursori di FluidWin in uso ("" = quelli di Windows; vedi cursori.h)
-
-    bool uiNuova() const { return uiVetroComposto && uiPannelliDock && uiImpostazioniCentro && uiLineeFinestre; }
-    bool uiClassica() const { return !uiVetroComposto && !uiPannelliDock && !uiImpostazioniCentro && !uiLineeFinestre; }
-    void impostaStileUI(bool nuova) {
-        uiVetroComposto = uiPannelliDock = uiImpostazioniCentro = uiLineeFinestre = nuova;
-    }
 };
 constexpr DWORD COLORE_SCELTO = 0x01000000;   // segno di "colore scelto" (senza: automatico)
 
@@ -156,15 +156,20 @@ inline void carica() {
     v.avvio = avvioAttivo();
     // cartella di FluidWin spostata: l'avvio punta al FluidWin di adesso
     if (v.avvio && comandoRegistrato() != comandoAvvio()) impostaAvvio(true);
+    v.diretta = leggiDword(L"FinestreDalVivo", 0);
     v.gelatina = leggiDword(L"Gelatina", 1); v.genio = leggiDword(L"Genio", 1); v.chiusura = leggiDword(L"Chiusura", 1);
     v.apertura = leggiDword(L"Apertura", 1); v.onda = leggiDword(L"OndaRicerca", 1);
     v.riduzione = leggiDword(L"Riduzione", 0) == 1 ? 1 : 0;
     { const DWORD a = leggiDword(L"Angoli", 0); v.angoli = a <= 2 ? (int)a : 0; }
+    { const DWORD a = leggiDword(L"StileMenu", 0); v.stileMenu = a <= 3 ? (int)a : 0; }
+    { const DWORD a = leggiDword(L"StileAnteprime", 2); v.stileAnteprime = a <= 3 ? (int)a : 2; }
     v.volume = leggiDword(L"Volume", 1); v.angolo = leggiDword(L"AngoloPanoramica", 1); v.winTab = leggiDword(L"WinTab", 1);
+    v.ridotteAltTab = leggiDword(L"PanoramicaRidotte", 1);
     v.winS = leggiDword(L"WinS", 1); v.winV = leggiDword(L"WinV", 1); v.tastoWin = leggiDword(L"TastoWin", 1); v.banner = leggiDword(L"Banner", 0); v.menuDestro = leggiDword(L"MenuDestro", 1);
     v.notch = leggiDword(L"Notch", 1); v.oraDock = leggiDword(L"OraDock", 0);
+    v.ora12 = leggiDword(L"Ora12", testi::dodiciWindows() ? 1 : 0);
+    { const DWORD n = leggiDword(L"NotchDimensione", 1); v.notchDimensione = n <= 2 ? (int)n : 1; }
     v.dockAuto = leggiDword(L"DockAutoNascosto", 1);
-    v.dockGioco = leggiDword(L"DockGioco", 1);
     { const DWORD l = leggiDword(L"DockLato", 0); v.dockLato = l <= 3 ? (int)l : 0; }
     // La vecchia opacità attenuava tutto il vetro. La scala 20..100 corrisponde ora a una
     // tinta dal minimo al nuovo predefinito. Se già salvata, la nuova preferenza ha precedenza.
@@ -180,12 +185,8 @@ inline void carica() {
     v.dockColore = leggiDword(L"DockColore", 0) & (COLORE_SCELTO | 0xFFFFFF);
     v.dockSpazio = leggiDword(L"DockSpazio", 0);
     v.dockSchermi = leggiDword(L"DockAltriSchermi", 1);
-    v.dockGiochi = leggiDword(L"DockGiochi", 1);
+    v.dockGiochi = leggiDword(L"DockGiochi", 0);
     v.dockAnteprime = leggiDword(L"DockAnteprime", 1);
-    v.uiVetroComposto = leggiDword(L"UIVetroComposto", 1) != 0;
-    v.uiPannelliDock = leggiDword(L"UIPannelliDock", 1) != 0;
-    v.uiImpostazioniCentro = leggiDword(L"UIImpostazioniCentro", 1) != 0;
-    v.uiLineeFinestre = leggiDword(L"UILineeFinestre", 1) != 0;
     v.dockAI = leggiDword(L"DockAI", 0);
     v.aiNascondiCLI = leggiDword(L"AINascondiCLI", 0) != 0;
     v.dockLogi = leggiDword(L"DockLogi", 0);
@@ -211,17 +212,20 @@ inline void carica() {
 
 inline void salva() {
     const Valori& v = valori();
+    scriviDword(L"FinestreDalVivo", v.diretta);
     scriviDword(L"Gelatina", v.gelatina); scriviDword(L"Genio", v.genio); scriviDword(L"Chiusura", v.chiusura);
     scriviDword(L"Apertura", v.apertura); scriviDword(L"OndaRicerca", v.onda); scriviDword(L"Riduzione", (DWORD)v.riduzione); scriviDword(L"Angoli", (DWORD)v.angoli);
+    scriviDword(L"StileMenu", (DWORD)v.stileMenu); scriviDword(L"StileAnteprime", (DWORD)v.stileAnteprime);
     scriviDword(L"Volume", v.volume); scriviDword(L"AngoloPanoramica", v.angolo); scriviDword(L"WinTab", v.winTab);
+    scriviDword(L"PanoramicaRidotte", v.ridotteAltTab);
     scriviDword(L"WinS", v.winS); scriviDword(L"WinV", v.winV); scriviDword(L"TastoWin", v.tastoWin); scriviDword(L"Banner", v.banner); scriviDword(L"MenuDestro", v.menuDestro); scriviDword(L"Lingua", (DWORD)v.lingua);
-    scriviDword(L"Notch", v.notch); scriviDword(L"OraDock", v.oraDock);
-    scriviDword(L"DockAutoNascosto", v.dockAuto); scriviDword(L"DockGioco", v.dockGioco); scriviDword(L"DockLato", (DWORD)v.dockLato);
+    scriviDword(L"Notch", v.notch); scriviDword(L"OraDock", v.oraDock); scriviDword(L"Ora12", v.ora12); scriviDword(L"NotchDimensione", (DWORD)v.notchDimensione);
+    scriviDword(L"DockAutoNascosto", v.dockAuto); scriviDword(L"DockLato", (DWORD)v.dockLato);
     scriviDword(L"DockOpacitaTinta", (DWORD)v.dockOpacita); scriviDword(L"DockSfocatura", (DWORD)v.dockSfocatura);
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"UIVetroComposto", v.uiVetroComposto); scriviDword(L"UIPannelliDock", v.uiPannelliDock); scriviDword(L"UIImpostazioniCentro", v.uiImpostazioniCentro); scriviDword(L"UILineeFinestre", v.uiLineeFinestre); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"DockGitHub", v.dockGitHub); scriviDword(L"GitHubTab", (DWORD)v.githubTab); scriviDword(L"GitHubIntervallo", (DWORD)v.githubIntervallo); scriviDword(L"GitHubAnim", v.githubAnim); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"DockGitHub", v.dockGitHub); scriviDword(L"GitHubTab", (DWORD)v.githubTab); scriviDword(L"GitHubIntervallo", (DWORD)v.githubIntervallo); scriviDword(L"GitHubAnim", v.githubAnim); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -286,10 +290,8 @@ public:
         v.W = r.right; v.H = r.bottom;
         SetWindowPos(v.fin,nullptr,0,0,v.W,v.H,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOREDRAW);
     }
-    bool uiPersonalizzaAperto = false;
-    void riapriInFinestra(bool personalizza) {
+    void riapriInFinestra() {
         sezione = S_DOCK;
-        uiPersonalizzaAperto = personalizza;
         apri(nullptr, false);
         kSez = 1;
         disegna();
@@ -307,7 +309,7 @@ public:
         SetWindowPos(v.fin, nullptr, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
         ospite = nullptr;
     }
-    void apri(const RECT* da = nullptr, bool dalMouse = false, HWND padre = nullptr, LONG larghezzaEspansa = 0) {
+    void apri(const RECT* da = nullptr, bool dalMouse = false, HWND padre = nullptr, LONG larghezzaEspansa = 0, LONG altezzaEspansa = 0) {
         if (!v.fin && !v.crea(L"FluidWin.Impostazioni", vetro::procedura<Finestra>, this, true, 2, true, false)) return;
         // Richieste dentro il pannello del dock (padre) mentre sono gia' aperte come finestra a parte (dal menu del dock o
         // dall'icona di notifica): la finestra a parte si chiude e si riparte qui come ospite. Prima si usciva subito,
@@ -338,9 +340,9 @@ public:
             ++v.giroRt;
             const float scalaMonitor = vetro::dpiMonitor(MonitorFromWindow(padre, MONITOR_DEFAULTTONEAREST));
             const float larghezza = float(std::max(client.right, larghezzaEspansa));
-            // Calcolata una volta sulla larghezza di arrivo: testi e controlli non cambiano scala durante l'animazione.
-            v.dpi = std::min({1.28f * client.right / 625.f, 1.08f * scalaMonitor,
-                              larghezza / 620.f, client.bottom / 455.f});
+            const float altezza   = float(std::max(client.bottom, altezzaEspansa));
+            // Calcolata sulle misure reali di arrivo (780x524 * dpi): testi e controlli hanno scala piena 1:1 nitida e leggibile!
+            v.dpi = std::min({scalaMonitor, larghezza / 740.f, altezza / 470.f});
         }
         const float d = v.dpi;
         // misura fissa; su schermi piccoli quanto ci sta (le sezioni sono corte, entrano comunque)
@@ -381,13 +383,6 @@ public:
         DragAcceptFiles(v.fin, TRUE);
         rileggiPacchetti();
         anim.clear();
-        {
-            const Valori& val = valori();
-            uiAnim[0] = val.uiVetroComposto ? 1.0 : 0.0;
-            uiAnim[1] = val.uiPannelliDock ? 1.0 : 0.0;
-            uiAnim[2] = val.uiImpostazioniCentro ? 1.0 : 0.0;
-            uiAnim[3] = val.uiLineeFinestre ? 1.0 : 0.0;
-        }
         widgetAperto.clear();
         sliderWPlugDrag = -1;
         aperta = true; dentro = false; sopra = -1; t0 = vetro::ms(); k = 0; kSez = 1;
@@ -448,6 +443,11 @@ public:
         r = 0;
         switch (m) {
             case WM_TIMER:
+                if (w == TIMER_MINIATURE) {   // la misura delle caselle degli sfondi si e' fermata: si rifanno (vedi disegna)
+                    KillTimer(hw, TIMER_MINIATURE);
+                    if (aperta && miniAttesaW) disegna();
+                    return true;
+                }
                 if (w == 1 && morph) {   // crescita dal centro di controllo o rientro (vedi apri)
                     const ULONGLONG ora = vetro::ms();
                     const double dt = (double)std::min<ULONGLONG>(ora - tM, 50); tM = ora;
@@ -474,14 +474,6 @@ public:
                         const double obj = stato(voci[i]) ? 1.0 : 0.0;
                         if (i < anim.size() && std::abs(anim[i] - obj) > 0.01) { anim[i] += (obj - anim[i]) * 0.3; ancora = true; }
                         else if (i < anim.size()) anim[i] = obj;
-                    }
-                    {
-                        const bool uiFlags[4] = {valori().uiVetroComposto, valori().uiPannelliDock, valori().uiImpostazioniCentro, valori().uiLineeFinestre};
-                        for (int i = 0; i < 4; i++) {
-                            const double obj = uiFlags[i] ? 1.0 : 0.0;
-                            if (std::abs(uiAnim[i] - obj) > 0.01) { uiAnim[i] += (obj - uiAnim[i]) * 0.3; ancora = true; }
-                            else uiAnim[i] = obj;
-                        }
                     }
                     disegna();
                     if (!ancora) vetro::fermaBattito(v.fin, 1);
@@ -616,21 +608,19 @@ public:
 
 private:
     static constexpr float LARGO = 780, ALTO = 500, BARRA = 240;
-    enum { S_GENERALE, S_DOCK, S_WIDGET, S_ANIMAZIONI, S_NOTCH, S_TASTIERA, S_CURSORE, SEZIONI };
+    enum { S_GENERALE, S_DOCK, S_GIOCHI, S_WIDGET, S_ANIMAZIONI, S_NOTCH, S_TASTIERA, S_CURSORE, SEZIONI };
     // nome e spiegazione in italiano e in inglese, sezione
     struct Voce { const wchar_t *nome, *name, *spiega, *explain; bool Valori::*campo; int sezione; };
     const std::vector<Voce> voci = {
         {L"Nascondi automaticamente", L"Auto-hide",
          L"Spento: resta su anche sopra le finestre ingrandite", L"Off: it stays up over maximized windows too", &Valori::dockAuto, S_DOCK},
-        {L"Modalità gioco", L"Game awareness",
-         L"Nasconde del tutto il dock durante i giochi (non risale dal bordo)", L"Keeps the dock completely hidden while playing games", &Valori::dockGioco, S_DOCK},
         {L"Finestre ingrandite sopra il dock", L"Maximized windows above the dock",
          L"Come la barra di Windows: si fermano sopra. Spento: fino in fondo", L"Like the Windows taskbar: they stop above. Off: full screen", &Valori::dockSpazio, S_DOCK},
         {L"Segue il mouse sugli altri schermi", L"Follows the mouse to other screens",
          L"Mouse in basso su un altro schermo. Spento: solo sul principale",
          L"Mouse on the bottom edge of another screen. Off: main only", &Valori::dockSchermi, S_DOCK},
         {L"Pulsante Giochi nel dock", L"Games button in the dock",
-         L"Accanto al pulsante delle app, apre la raccolta dei giochi", L"Next to the apps button, opens your games library", &Valori::dockGiochi, S_DOCK},
+         L"Accanto al pulsante delle app, apre la raccolta dei giochi", L"Next to the apps button, opens your games library", &Valori::dockGiochi, S_GIOCHI},
         {L"Anteprime delle finestre", L"Window previews",
          L"Mouse fermo su un'icona: le sue finestre dal vivo", L"Hover an icon: its windows, live", &Valori::dockAnteprime, S_DOCK},
         {L"Monitor AI", L"AI Monitor",
@@ -643,6 +633,9 @@ private:
          L"Widget nel dock per PR, GitHub Actions, notifiche e Pulse", L"Dock widget for PRs, GitHub Actions, notifications and Pulse", &Valori::dockGitHub, S_WIDGET},
         {L"Finestre di gelatina", L"Jelly windows",
          L"Le finestre si deformano mentre le trascini", L"Windows wobble while you drag them", &Valori::gelatina, S_ANIMAZIONI},
+        {L"Finestre dal vivo", L"Live windows",
+         L"Dal vivo mentre le sposti. Spento: meno memoria video",
+         L"Live while you move them. Off: less video memory", &Valori::diretta, S_ANIMAZIONI},
         {L"Avvia con Windows", L"Start with Windows",
          L"FluidWin si apre da solo quando accedi", L"FluidWin opens by itself when you sign in", &Valori::avvio, S_GENERALE},
         {L"Cerca aggiornamenti", L"Check for updates",
@@ -661,6 +654,8 @@ private:
          L"Sempre visibile. Spento: compare solo quando serve", L"Always visible. Off: it appears only when needed", &Valori::notch, S_NOTCH},
         {L"Ora e data nel dock", L"Time and date in the dock",
          L"In fondo al dock, dopo il centro di controllo", L"At the end of the dock, after the control center", &Valori::oraDock, S_NOTCH},
+        {L"Ora a 12 ore", L"12-hour clock",
+         L"Con AM e PM. Di serie come in Windows", L"With AM and PM. By default, as in Windows", &Valori::ora12, S_NOTCH},
         {L"Notifiche di FluidWin", L"FluidWin notifications",
          L"Escono dal notch, con il numero sulle icone del dock", L"They come out of the notch, with badges on the dock", &Valori::banner, S_NOTCH},
         {L"Volume nel notch", L"Volume in the notch",
@@ -669,6 +664,8 @@ private:
          L"Al posto del menu Start di Windows", L"Instead of the Windows Start menu", &Valori::tastoWin, S_TASTIERA},
         {L"Alt+Tab apre la panoramica", L"Alt+Tab opens the overview",
          L"Tieni Alt e premi Tab per scegliere la finestra, come prima", L"Hold Alt and press Tab to pick a window, as always", &Valori::winTab, S_TASTIERA},
+        {L"Finestre ridotte in Alt+Tab", L"Minimized windows in Alt+Tab",
+         L"Con l'icona dell'app; scegline una per ripristinarla", L"Shown with the app icon; pick one to restore it", &Valori::ridotteAltTab, S_TASTIERA},
         {L"Win+Tab apre la ricerca", L"Win+Tab opens search",
          L"App, file, impostazioni e calcoli (al posto della Visualizzazione attività)", L"Apps, files, settings and math (instead of Task View)", &Valori::winS, S_TASTIERA},
         {L"Win+V apre gli appunti", L"Win+V opens Clipboard",
@@ -697,8 +694,6 @@ private:
     ULONGLONG t0 = 0, tSez = 0, copiataAlle = 0;
     double k = 0, kSez = 1;
     std::vector<double> anim;
-    double uiAnim[4] = {1, 1, 1, 1};
-    static constexpr int Z_UI_NUOVA = 140, Z_UI_CLASSICA = 141, Z_UI_PERSONALIZZA = 142, Z_UI_TOGGLE = 143;
     // zone: 0..n-1 le voci, 100+i la lingua, 200 chiudi, 300+i le sezioni, 400 diagnostica, 500+i i cursori
     struct Zona { D2D1_RECT_F r; int id; };
     std::vector<Zona> zone;
@@ -827,8 +822,41 @@ private:
     unsigned sfondoRichiesta = 0;   // numero dell'ultima scelta (vedi scegliSfondo)
     bool sfondoErrore = false;
     bool provataMini[sfondi::N + 1] = {};      // miniatura gia' provata (anche senza riuscirci)
+    // Misura delle caselle e render target per cui sono state fatte le miniature. Le impostazioni hanno due
+    // impaginazioni (finestra e pannello del centro di controllo, con caselle piu' grandi, che cambiano col pannello) e
+    // il pannello disegna col contesto del dock: una miniatura fatta per l'altra misura si disegnava a misura sua,
+    // piccola nell'angolo in alto a sinistra con i bordi allungati nel resto (segnalato dall'utente con una foto)
+    UINT miniW = 0, miniH = 0; ID2D1RenderTarget* miniRt = nullptr;
+    // misura nuova delle caselle in attesa che smetta di cambiare (pannello che si allarga), e da quando
+    UINT miniAttesaW = 0, miniAttesaH = 0; ULONGLONG miniAttesaDa = 0;
+    static constexpr ULONGLONG MINI_FERMA_MS = 150;
+    static constexpr UINT_PTR TIMER_MINIATURE = 41;   // ridisegno quando la misura si e' fermata
     bool tuoTinta = false; DWORD coloreTuo = 0;   // il tuo sfondo e' una tinta unita: il suo colore
+    // Pixel gia' decodificati delle miniature (sfondi::pixelMiniatura), tutti a pixW x pixH, e per "il tuo" il file e la
+    // sua data. Ogni apertura dal centro di controllo cambia il render target (giroRt): rifare le bitmap da qui costa
+    // poco, mentre ridecodificare i JPG dava un fotogramma da ~25 ms all'inizio di ogni apertura (lo scatto segnalato)
+    IWICBitmap* pixSfondi[sfondi::N + 1] = {};
+    UINT pixW = 0, pixH = 0;
+    std::wstring pixTuoFile; FILETIME pixTuoData{};
     void liberaSfondi() { for (auto*& b : miniSfondi) if (b) { b->Release(); b = nullptr; } for (bool& p : provataMini) p = false; }
+    void liberaPixel(int k) { if (pixSfondi[k]) { pixSfondi[k]->Release(); pixSfondi[k] = nullptr; } if (k == 0) pixTuoFile.clear(); }
+    // pixel della miniatura k alla misura miniW x miniH: quelli tenuti da parte se valgono ancora, altrimenti decodificati
+    IWICBitmap* pixelSfondo(int k) {
+        if (pixW != miniW || pixH != miniH) { for (int j = 0; j <= sfondi::N; j++) liberaPixel(j); pixW = miniW; pixH = miniH; }
+        if (k > 0) {
+            if (!pixSfondi[k]) { const void* dati = nullptr; DWORD nb = 0; if (sfondi::risorsa(k - 1, dati, nb)) pixSfondi[k] = sfondi::pixelMiniatura(dati, nb, L"", miniW, miniH); }
+            return pixSfondi[k];
+        }
+        const std::wstring f = fileTuo();
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        const bool data = !f.empty() && GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &fa);
+        if (pixSfondi[0] && (f != pixTuoFile || !data || CompareFileTime(&fa.ftLastWriteTime, &pixTuoData) != 0)) liberaPixel(0);   // (cambiato da fuori)
+        if (!pixSfondi[0] && !f.empty()) {
+            pixSfondi[0] = sfondi::pixelMiniatura(nullptr, 0, f, miniW, miniH);
+            if (pixSfondi[0]) { pixTuoFile = f; pixTuoData = data ? fa.ftLastWriteTime : FILETIME{}; }
+        }
+        return pixSfondi[0];
+    }
     // sceglie lo sfondo i (-1 il tuo); lo mette un thread (sfondi::scegli), la risposta arriva con WM_SFONDO_FATTO.
     // Uno alla volta; se la risposta si perde (finestra distrutta, coda piena) dopo 15 s se ne puo' scegliere un altro: i
     // lavori restano in fila (sfondi::scegli) e conta solo la risposta dell'ultimo
@@ -844,7 +872,7 @@ private:
                 sfondoInCorso = -2;
                 if (registro) { char b[64]; snprintf(b, 64, "sfondo: %d %s", i, ok ? "messo" : "NON messo"); registro(b); }
                 if (ok) sfondoAttuale = i; else sfondoErrore = true;
-                if (ok && i >= 0) { provataMini[0] = false; if (miniSfondi[0]) { miniSfondi[0]->Release(); miniSfondi[0] = nullptr; } }   // ("il tuo" ora e' quello ricordato)
+                if (ok && i >= 0) { provataMini[0] = false; if (miniSfondi[0]) { miniSfondi[0]->Release(); miniSfondi[0] = nullptr; } liberaPixel(0); }   // ("il tuo" ora e' quello ricordato)
                 vetro::battito(v.fin, 1);
                 disegna();
             })) { sfondoInCorso = -2; sfondoErrore = true; }
@@ -985,9 +1013,50 @@ private:
         disegna();
     }
 
+    // tendine dello stile dei menu (Z_TENDINA) e delle anteprime (Z_TENDINA + 1)
+    static constexpr int Z_TENDINA = 180;
+    static const wchar_t* nomeStile(int t, int i) {
+        if (t == 0) switch (i) {
+            case 1: return testi::t(L"Goccia", L"Droplet");
+            case 2: return testi::t(L"Capsule", L"Capsules");
+            case 3: return testi::t(L"Isola", L"Island");
+            default: return testi::t(L"Classica", L"Classic");
+        }
+        switch (i) {
+            case 1: return testi::t(L"Piedistallo", L"Pedestal");
+            case 2: return testi::t(L"Ventaglio", L"Fan");
+            case 3: return testi::t(L"Elenco", L"List");
+            default: return testi::t(L"Classiche", L"Classic");
+        }
+    }
+    // La tendina e' un menu di FluidWin sotto la casella, con la scelta di adesso spuntata (il menu ha il suo ciclo dei
+    // messaggi: un clic che arriva mentre e' aperto non ne apre un secondo)
+    void tendina(int t) {
+        static bool aperta = false;
+        if (aperta || !v.fin) return;
+        const auto z = std::find_if(zone.begin(), zone.end(), [&](const auto& q) { return q.id == Z_TENDINA + t; });
+        if (z == zone.end()) return;
+        int& val = t == 0 ? valori().stileMenu : valori().stileAnteprime;
+        std::vector<menu::Voce> vv;
+        for (int i = 0; i < 4; i++) { menu::Voce x = menu::voce(nomeStile(t, i), (UINT)(i + 1)); x.spuntata = val == i; vv.push_back(x); }
+        POINT pt{(LONG)z->r.left, (LONG)(z->r.bottom + 4 * v.dpi)};
+        ClientToScreen(v.fin, &pt);
+        aperta = true;
+        const UINT s = menu::mostra(vv, pt, v.fin);
+        aperta = false;
+        if (s < 1 || s > 4 || (int)s - 1 == val) return;
+        val = (int)s - 1;
+        if (registro) { char b[80]; snprintf(b, 80, "impostazioni: stile %s = %d", t == 0 ? "dei menu" : "delle anteprime", val); registro(b); }
+        salva();
+        if (cambiato) cambiato();
+        vetro::battito(v.fin, 1);
+        disegna();
+    }
+
     void clic(int id) {
         if (id < 0) return;
         if (id == 200) { chiudi(); return; }
+        if (id == Z_TENDINA || id == Z_TENDINA + 1) { tendina(id - Z_TENDINA); return; }
         if (id >= Z_CURSORE && id < Z_COLORE) return;   // (i cursori si usano trascinando: WM_LBUTTONDOWN)
         if (id >= Z_W_CFG_SLIDER && id < Z_W_CFG_SLIDER + (int)wplugin::MAX_CONFIG) return;
         if (id >= Z_COLORE && id <= Z_COLORE_MIO) {
@@ -1248,27 +1317,9 @@ private:
             return;
         }
         if (id >= 300 && id < 300 + SEZIONI) { vaiASezione(id - 300); return; }
-        if (id == Z_UI_PERSONALIZZA) {
-            uiPersonalizzaAperto = !uiPersonalizzaAperto;
-            vetro::battito(v.fin, 1);
-            const float scorriPrima = scorriSez;
-            disegna();
-            if (scorriSez != scorriPrima) disegna();
-            return;
-        }
-        if (id == Z_UI_NUOVA || id == Z_UI_CLASSICA) {
-            const bool nuova = (id == Z_UI_NUOVA);
-            if ((nuova && valori().uiNuova()) || (!nuova && valori().uiClassica())) return;
-            valori().impostaStileUI(nuova);
-        } else if (id >= Z_UI_TOGGLE && id < Z_UI_TOGGLE + 4) {
-            bool Valori::* const campi[4] = {
-                &Valori::uiVetroComposto, &Valori::uiPannelliDock,
-                &Valori::uiImpostazioniCentro, &Valori::uiLineeFinestre
-            };
-            bool& b = valori().*(campi[id - Z_UI_TOGGLE]);
-            b = !b;
-        } else if (id == 120 || id == 121) valori().riduzione = id - 120;   // stile della riduzione a icona (1.3.0)
+        if (id == 120 || id == 121) valori().riduzione = id - 120;   // stile della riduzione a icona (1.3.0)
         else if (id >= 130 && id <= 132) valori().angoli = id - 130;   // angoli (1.3.0, Fase 3)
+        else if (id >= 140 && id <= 142) valori().notchDimensione = id - 140;   // dimensione del notch (issue #48)
         else if (id >= 100 && id < 100 + testi::N_LINGUE) { valori().lingua = id - 100; testi::lingua() = valori().lingua; }
         else if (id < (int)voci.size()) {
             bool& b = valori().*(voci[id].campo); b = !b;
@@ -1300,6 +1351,7 @@ private:
         switch (s) {
             case S_GENERALE: return testi::t(L"Generale", L"General");
             case S_DOCK: return testi::t(L"Dock", L"Dock");
+            case S_GIOCHI: return testi::t(L"Giochi", L"Games");
             case S_WIDGET: return testi::t(L"Widget", L"Widgets");
             case S_ANIMAZIONI: return testi::t(L"Animazioni", L"Animations");
             case S_NOTCH: return testi::t(L"Notch e notifiche", L"Notch & notifications");
@@ -1329,6 +1381,12 @@ private:
                 v.rt->DrawRoundedRectangle({{cx - 8 * d, cy + 1.5f * d, cx - 1.5f * d, cy + 8 * d}, 2 * d, 2 * d}, v.pen, sp);
                 v.rt->DrawRoundedRectangle({{cx + 1.5f * d, cy + 1.5f * d, cx + 8 * d, cy + 8 * d}, 2 * d, 2 * d}, v.pen, sp);
                 break;
+            case S_GIOCHI:     // controller: corpo arrotondato, croce a sinistra, due tasti a destra
+                v.rt->DrawRoundedRectangle({{cx - 9 * d, cy - 5 * d, cx + 9 * d, cy + 5 * d}, 4.5f * d, 4.5f * d}, v.pen, sp);
+                l(-6.5f, 0, -2.5f, 0); l(-4.5f, -2, -4.5f, 2);
+                v.rt->FillEllipse({{cx + 3 * d, cy + 1 * d}, 1.1f * d, 1.1f * d}, v.pen);
+                v.rt->FillEllipse({{cx + 5.5f * d, cy - 1.5f * d}, 1.1f * d, 1.1f * d}, v.pen);
+                break;
             case S_ANIMAZIONI: // scintilla e una piccola
                 l(-2, -8, -2, 4); l(-8, -2, 4, -2); l(-5.5f, -5.5f, 1.5f, 1.5f); l(1.5f, -5.5f, -5.5f, 1.5f);
                 l(5, 3, 5, 8); l(2.5f, 5.5f, 7.5f, 5.5f); break;
@@ -1347,10 +1405,10 @@ private:
     }
 
     void nascondi() {
-        if (v.fin) { vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); }
+        if (v.fin) { vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); v.sgonfia(); }   // (nascosta: superficie ridotta)
         if (v.fin && fuori) SetWindowPos(v.fin, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (daCentro && dockSu) dockSu(false);   // (dopo tornaAlCentro: col pannello gia' aperto il dock non scende)
-        aperta = false; daCentro = false; daPunto = false; morph = 0; mx = 1; rientra = false; fuori = false; fuoriDopo = false; sliderWPlugDrag = -1; uiPersonalizzaAperto = false;
+        aperta = false; daCentro = false; daPunto = false; morph = 0; mx = 1; rientra = false; fuori = false; fuoriDopo = false; sliderWPlugDrag = -1;
     }
 
     // forma del vetro 0..1 (0 = rettangolo del centro di controllo, 1 = impostazioni). Tutte e due le direzioni
@@ -1552,102 +1610,6 @@ private:
             }
             return (valori().*campo) ? 1.0f : 0.0f;
         };
-        if (!widgetSubAperto && sezione == S_DOCK) {
-            const Valori& val = valori();
-            const bool isNuova = val.uiNuova(), isClassica = val.uiClassica(), isCustom = !isNuova && !isClassica;
-            const D2D1_RECT_F rl = {L, y, R, y + 102 * d};
-            riquadro(rl, false);
-
-            const std::wstring btnTxt = testi::t(L"Personalizza", L"Customize");
-            const float btnW = v.larghezza(btnTxt, fCentro) + 34 * d;
-            const D2D1_RECT_F rb = {rl.right - 16 * d - btnW, rl.top + 11 * d, rl.right - 16 * d, rl.top + 39 * d};
-            aggiungiZona(rb, Z_UI_PERSONALIZZA);
-            if (uiPersonalizzaAperto) {
-                v.pen->SetColor(D2D1::ColorF(blu.r, blu.g, blu.b, (sopra == Z_UI_PERSONALIZZA ? 0.24f : 0.16f) * (float)e));
-            } else {
-                v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, (sopra == Z_UI_PERSONALIZZA ? 0.16f : 0.08f) * (float)e)
-                                        : D2D1::ColorF(0, 0, 0, (sopra == Z_UI_PERSONALIZZA ? 0.10f : 0.05f) * (float)e));
-            }
-            v.rt->FillRoundedRectangle({rb, 14 * d, 14 * d}, v.pen);
-            const D2D1_COLOR_F btnInk = uiPersonalizzaAperto ? D2D1::ColorF(blu.r, blu.g, blu.b, (float)e) : inkS;
-            v.testo(btnTxt, fCentro, {rb.left + 8 * d, rb.top, rb.right - 18 * d, rb.bottom}, btnInk);
-            {
-                const float cx = rb.right - 14 * d, cy = (rb.top + rb.bottom) / 2;
-                v.pen->SetColor(btnInk);
-                if (uiPersonalizzaAperto) {
-                    v.rt->DrawLine({cx - 3.5f * d, cy + 2.0f * d}, {cx, cy - 1.5f * d}, v.pen, 1.5f * d);
-                    v.rt->DrawLine({cx, cy - 1.5f * d}, {cx + 3.5f * d, cy + 2.0f * d}, v.pen, 1.5f * d);
-                } else {
-                    v.rt->DrawLine({cx - 3.5f * d, cy - 1.5f * d}, {cx, cy + 2.0f * d}, v.pen, 1.5f * d);
-                    v.rt->DrawLine({cx, cy + 2.0f * d}, {cx + 3.5f * d, cy - 1.5f * d}, v.pen, 1.5f * d);
-                }
-            }
-
-            v.testo(testi::t(L"Stile interfaccia", L"UI Style"), fVoce, {rl.left + 16 * d, rl.top + 8 * d, rb.left - 10 * d, rl.top + 30 * d}, inkS);
-            const std::wstring subTxt = isNuova ? testi::t(L"Predefinito 1.4.0", L"Default 1.4.0")
-                                      : isClassica ? testi::t(L"Classico 1.3.1", L"Classic 1.3.1")
-                                      : testi::t(L"Personalizzato", L"Custom");
-            const D2D1_COLOR_F subCol = isCustom ? D2D1::ColorF(blu.r, blu.g, blu.b, 0.92f * (float)e) : tenueS;
-            v.testo(subTxt, fSotto, {rl.left + 16 * d, rl.top + 28 * d, rb.left - 10 * d, rl.top + 46 * d}, subCol);
-
-            const float x0 = rl.left + 16 * d, larg = rl.right - 16 * d - x0, h = 34 * d, yl = rl.top + 54 * d;
-            v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f * (float)e) : D2D1::ColorF(0, 0, 0, 0.06f * (float)e));
-            v.rt->FillRoundedRectangle({{x0, yl, x0 + larg, yl + h}, h / 2, h / 2}, v.pen);
-            const wchar_t* nomi[2] = {testi::t(L"Nuova", L"New"), testi::t(L"Classica", L"Classic")};
-            const bool attivi[2] = {isNuova, isClassica};
-            const int ids[2] = {Z_UI_NUOVA, Z_UI_CLASSICA};
-            for (int i = 0; i < 2; i++) {
-                const D2D1_RECT_F r = {x0 + larg * i / 2 + 3 * d, yl + 3 * d, x0 + larg * (i + 1) / 2 - 3 * d, yl + h - 3 * d};
-                aggiungiZona(r, ids[i]);
-                if (attivi[i]) {
-                    v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.22f * (float)e) : D2D1::ColorF(1, 1, 1, 0.95f * (float)e));
-                    v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
-                } else if (sopra == ids[i]) {
-                    v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
-                    v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
-                }
-                v.testo(nomi[i], fCentro, r, inkS);
-            }
-            y += 108 * d;
-
-            if (uiPersonalizzaAperto) {
-                struct UIVoce { const wchar_t *it, *en, *subIt, *subEn; };
-                static const UIVoce uiVoci[4] = {
-                    {L"Vetro del dock composto", L"Compositor dock glass",
-                     L"Sfocatura, tinta, saturazione e luce bordo. Spento: acrilico classico di Windows",
-                     L"Custom blur, tint, saturation, and edge light. Off: classic Windows acrylic"},
-                    {L"Pannelli ancorati al dock", L"Dock-attached panels",
-                     L"Centro di controllo e launcher crescono dal dock. Spento: finestre separate",
-                     L"Control Center and Launcher grow from the dock. Off: separate floating windows"},
-                    {L"Impostazioni integrate", L"Embedded Settings",
-                     L"Apre le impostazioni nel centro di controllo. Spento: finestra separata",
-                     L"Open Settings inside Control Center. Off: standalone Settings window"},
-                    {L"Linee delle finestre aperte", L"Running window lines",
-                     L"Piccole linee per ogni finestra aperta. Spento: singolo pallino classico",
-                     L"Small lines per open window. Off: classic single dot"},
-                };
-                const float yGuidaTop = y, indentL = L + 16 * d;
-                for (int i = 0; i < 4; i++) {
-                    const int zid = Z_UI_TOGGLE + i;
-                    const std::wstring tit = testi::t(uiVoci[i].it, uiVoci[i].en);
-                    const std::wstring sub = testi::t(uiVoci[i].subIt, uiVoci[i].subEn);
-                    const float largTesto = R - indentL - 16 * d - 74 * d;
-                    const bool dueRighe = fSottoCapo && v.larghezza(sub, fSotto) > largTesto;
-                    const float alto = (dueRighe ? 70 : 54) * d;
-                    const D2D1_RECT_F r = {indentL, y, R, y + alto};
-                    aggiungiZona(r, zid);
-                    riquadro(r, sopra == zid);
-                    v.testo(tit, fVoce, {r.left + 16 * d, r.top + 7 * d, r.right - 74 * d, r.top + 29 * d}, inkS);
-                    v.testo(sub, dueRighe ? fSottoCapo : fSotto,
-                            {r.left + 16 * d, r.top + (dueRighe ? 29 : 28) * d, r.right - 74 * d, r.top + (dueRighe ? 65 : 48) * d},
-                            tenueS);
-                    levetta(r.right - 58 * d, (r.top + r.bottom) / 2, (float)uiAnim[i], (float)e);
-                    y += alto + 6 * d;
-                }
-                v.pen->SetColor(D2D1::ColorF(blu.r, blu.g, blu.b, 0.35f * (float)e));
-                v.rt->FillRoundedRectangle({{L + 6 * d, yGuidaTop + 4 * d, L + 8.5f * d, y - 10 * d}, 1.25f * d, 1.25f * d}, v.pen);
-            }
-        }
         if (!widgetSubAperto) {
             for (size_t i = 0; i < voci.size(); i++) {
                 if (voci[i].sezione != sezione) continue;
@@ -1676,6 +1638,9 @@ private:
                 y += 60 * d;
             }
         }
+        if (sezione == S_GIOCHI)
+            riga(testi::t(L"Presto altre novità", L"More coming soon"),
+                 testi::t(L"Questa sezione crescerà con le prossime versioni di FluidWin", L"This section will grow with the next FluidWin versions"));
         if (sezione == S_ANIMAZIONI) {
             // stile della riduzione a icona (1.3.0): il genio, o il riquadro che cade dietro le icone del dock. Con la
             // riduzione animata spenta la scelta resta, un po' spenta, per quando la si riaccende
@@ -1761,11 +1726,60 @@ private:
                 }
                 y += 92 * d;
             }
+            // stile dei menu e delle anteprime (1.6.0): una tendina per ciascuno, che apre un menu di FluidWin con le
+            // quattro scelte (vedi tendina)
+            for (int t = 0; t < 2; t++) {
+                const D2D1_RECT_F rr = {L, y, R, y + 56 * d};
+                riquadro(rr, false);
+                const float lp = std::min(190 * d, (rr.right - rr.left) * 0.48f), hp = 34 * d;
+                const D2D1_RECT_F rp = {rr.right - 16 * d - lp, rr.top + 11 * d, rr.right - 16 * d, rr.top + 11 * d + hp};
+                v.testo(t == 0 ? testi::t(L"Stile dei menu", L"Menu style") : testi::t(L"Stile delle anteprime", L"Preview style"),
+                        fVoce, {rr.left + 16 * d, rr.top, rp.left - 8 * d, rr.bottom}, inkS);
+                zone.push_back({rp, Z_TENDINA + t});
+                const bool su = sopra == Z_TENDINA + t;
+                v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, (su ? 0.14f : 0.08f) * (float)e) : D2D1::ColorF(0, 0, 0, (su ? 0.09f : 0.06f) * (float)e));
+                v.rt->FillRoundedRectangle({rp, hp / 2, hp / 2}, v.pen);
+                v.testo(nomeStile(t, t == 0 ? valori().stileMenu : valori().stileAnteprime), fCentro, {rp.left + 12 * d, rp.top, rp.right - 26 * d, rp.bottom}, inkS);
+                const float cx = rp.right - 17 * d, cyv = (rp.top + rp.bottom) / 2;   // freccia in giu' della tendina
+                v.pen->SetColor(inkS);
+                v.rt->DrawLine({cx - 4 * d, cyv - 2 * d}, {cx, cyv + 2 * d}, v.pen, 1.5f * d);
+                v.rt->DrawLine({cx, cyv + 2 * d}, {cx + 4 * d, cyv - 2 * d}, v.pen, 1.5f * d);
+                y += 62 * d;
+            }
             {   // sfondo (1.3.0, Fase 3): il tuo e i tre di FluidWin, in fila; un clic lo mette (sfondi.h)
                 if (sfondoAttuale == -2) sfondoAttuale = sfondi::attualeNostro();
-                if (giroSfondi != v.giroRt) { liberaSfondi(); giroSfondi = v.giroRt; }
                 const int n = sfondi::N + 1;
                 const float gap = 12 * d, x0 = L + 16 * d, larg = (R - L - 32 * d - gap * (n - 1)) / n, alto = std::round(larg * 9 / 16);
+                // miniature rifatte se cambia il render target (subito) o la misura delle caselle (vedi miniW). La misura
+                // cambia a ogni fotogramma mentre il pannello del centro di controllo si allarga: rifarle ogni volta
+                // costava 23-25 ms a fotogramma (quattro JPG decodificati) per ~16 fotogrammi, e l'apertura dal centro
+                // andava a scatti (misurato). Ora intanto si disegnano le vecchie scalate alla casella (vedi sotto) e
+                // si rifanno una volta sola, quando la misura resta ferma per MINI_FERMA_MS
+                const UINT mw = (UINT)std::lround(larg), mh = (UINT)std::lround(alto);
+                bool rifai = false;
+                if (giroSfondi != v.giroRt || miniRt != v.rt) {
+                    // render target nuovo (ogni apertura dal centro): le bitmap si rifanno subito, ma dai pixel tenuti da
+                    // parte alla loro misura (pixW), scalati alla casella; la misura nuova segue l'attesa qui sotto
+                    liberaSfondi(); giroSfondi = v.giroRt; miniRt = v.rt;
+                    if (pixW && pixH) { miniW = pixW; miniH = pixH; } else { miniW = mw; miniH = mh; }
+                    miniAttesaW = miniAttesaH = 0;
+                    if (registro) { char b[120]; snprintf(b, 120, "impostazioni: miniature degli sfondi per un render target nuovo, a %ux%u", miniW, miniH); registro(b); }
+                }
+                if (miniW != mw || miniH != mh) {
+                    const ULONGLONG ora = vetro::ms();
+                    if (miniAttesaW != mw || miniAttesaH != mh) {   // misura nuova: si aspetta che si fermi
+                        miniAttesaW = mw; miniAttesaH = mh; miniAttesaDa = ora;
+                        if (v.fin) SetTimer(v.fin, TIMER_MINIATURE, (UINT)MINI_FERMA_MS + 10, nullptr);
+                    } else if (ora - miniAttesaDa >= MINI_FERMA_MS) rifai = true;
+                    // (il timer di Windows va a scatti di ~15,6 ms e puo' arrivare prima dei 150 ms misurati qui: si
+                    // riarma per il tempo che manca, altrimenti le miniature restavano piccole fino al prossimo disegno)
+                    else if (v.fin) SetTimer(v.fin, TIMER_MINIATURE, (UINT)(MINI_FERMA_MS - (ora - miniAttesaDa)) + 10, nullptr);
+                } else miniAttesaW = miniAttesaH = 0;   // (tornata alla misura delle miniature)
+                if (rifai) {
+                    if (registro) { char b[120]; snprintf(b, 120, "impostazioni: miniature degli sfondi rifatte a %ux%u", mw, mh); registro(b); }
+                    liberaSfondi(); miniW = mw; miniH = mh;
+                    miniAttesaW = miniAttesaH = 0;
+                }
                 const D2D1_RECT_F rs = {L, y, R, y + (44 + 30) * d + alto};
                 riquadro(rs, false);
                 v.testo(testi::t(L"Sfondo", L"Wallpaper"), fVoce, {rs.left + 16 * d, rs.top + 8 * d, rs.left + 200 * d, rs.top + 38 * d}, inkS);
@@ -1779,19 +1793,18 @@ private:
                     if (usabile) zone.push_back({c, Z_SFONDO + k});
                     if (!miniSfondi[k] && !provataMini[k] && usabile) {   // (una prova sola per apertura: niente letture a ogni fotogramma)
                         provataMini[k] = true;
-                        const UINT pw = (UINT)std::lround(larg), ph = (UINT)std::lround(alto);
-                        if (i >= 0) { const void* dati = nullptr; DWORD nb = 0; if (sfondi::risorsa(i, dati, nb)) miniSfondi[k] = sfondi::miniatura(v.rt, dati, nb, L"", pw, ph); }
-                        else {
-                            const sfondi::Stato t = statoTuo();
-                            tuoTinta = t.tipo == sfondi::TINTA; coloreTuo = t.colore;
-                            const std::wstring f = fileTuo(); if (!f.empty()) miniSfondi[k] = sfondi::miniatura(v.rt, nullptr, 0, f, pw, ph);
-                        }
+                        if (i < 0) { const sfondi::Stato t = statoTuo(); tuoTinta = t.tipo == sfondi::TINTA; coloreTuo = t.colore; }
+                        miniSfondi[k] = sfondi::miniatura(v.rt, pixelSfondo(k));   // (alla misura miniW x miniH)
                     }
                     const float ea = (float)e * (usabile ? 1.0f : 0.4f);
                     if (miniSfondi[k]) {
                         ID2D1BitmapBrush* bb = nullptr;
                         if (SUCCEEDED(v.rt->CreateBitmapBrush(miniSfondi[k], &bb)) && bb) {
-                            bb->SetTransform(D2D1::Matrix3x2F::Translation(c.left, c.top));
+                            // (sempre alla misura della casella, anche se la bitmap ne ha un'altra per un attimo)
+                            const D2D1_SIZE_U px = miniSfondi[k]->GetPixelSize(); float dx = 96, dy = 96; miniSfondi[k]->GetDpi(&dx, &dy);
+                            const float bw = px.width * 96.0f / dx, bh = px.height * 96.0f / dy;
+                            bb->SetTransform(D2D1::Matrix3x2F::Scale(bw > 0 ? (c.right - c.left) / bw : 1.0f, bh > 0 ? (c.bottom - c.top) / bh : 1.0f) *
+                                             D2D1::Matrix3x2F::Translation(c.left, c.top));
                             bb->SetOpacity(ea);
                             v.rt->FillRoundedRectangle({c, rr, rr}, bb);
                             bb->Release();
@@ -2340,9 +2353,32 @@ private:
                 }
             }
         }
-        if (sezione == S_NOTCH)
+        if (sezione == S_NOTCH) {
+            {   // dimensione del notch (issue #48: su un 27" a 1080p era piccolo); come "Angoli", titolo sopra e tre scelte
+                const D2D1_RECT_F rn = {L, y, R, y + 86 * d};
+                riquadro(rn, false);
+                v.testo(testi::t(L"Dimensione del notch", L"Notch size"), fVoce, {rn.left + 16 * d, rn.top + 8 * d, rn.right - 16 * d, rn.top + 36 * d}, inkS);
+                const float x0 = rn.left + 16 * d, larg = rn.right - 16 * d - x0, h = 34 * d, yl = rn.top + 40 * d;
+                v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f * (float)e) : D2D1::ColorF(0, 0, 0, 0.06f * (float)e));
+                v.rt->FillRoundedRectangle({{x0, yl, x0 + larg, yl + h}, h / 2, h / 2}, v.pen);
+                const wchar_t* nomi[3] = {testi::t(L"Piccolo", L"Small"), testi::t(L"Normale", L"Normal"), testi::t(L"Grande", L"Large")};
+                for (int i = 0; i < 3; i++) {
+                    const D2D1_RECT_F r = {x0 + larg * i / 3 + 3 * d, yl + 3 * d, x0 + larg * (i + 1) / 3 - 3 * d, yl + h - 3 * d};
+                    zone.push_back({r, 140 + i});
+                    if (valori().notchDimensione == i) {
+                        v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.22f * (float)e) : D2D1::ColorF(1, 1, 1, 0.95f * (float)e));
+                        v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                    } else if (sopra == 140 + i) {
+                        v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
+                        v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                    }
+                    v.testo(nomi[i], fCentro, r, inkS);
+                }
+                y += 92 * d;
+            }
             riga(testi::t(L"Nel notch, sempre", L"Always in the notch"),
                  testi::t(L"Musica, timer, scaffale dei file, microfono e webcam, batteria e cuffie", L"Music, timer, file shelf, microphone and camera, battery and headphones"));
+        }
         if (sezione == S_TASTIERA) {
             riga(testi::t(L"Ctrl+Win+T", L"Ctrl+Win+T"), testi::t(L"Tiene la finestra attiva sempre in primo piano (di nuovo per toglierlo)", L"Keeps the active window always on top (again to undo)"));
             riga(testi::t(L"Maiusc+clic destro", L"Shift+right-click"), testi::t(L"Il menu di Windows, anche con il menu di FluidWin acceso", L"The Windows menu, even with the FluidWin menu on"));

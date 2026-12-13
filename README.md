@@ -1,3 +1,5 @@
+[![Listed on RemadeByAI](https://remadebyai.com/assets/badge/listed-dark.svg)](https://remadebyai.com/apps/fluidwin/)
+
 **English** | [Türkçe](docs/README.tr.md)
 
 # FluidWin
@@ -14,13 +16,38 @@ exactly to how it was.
   <img src="docs/gif/genio.gif" width="560" alt="A window minimizing into the dock and coming back out">
 </p>
 
-## What's next
+## What's new in 1.6.1
 
-- **1.5.0 will bring no new features.** It will be entirely about going very deep into FluidWin to fix as many bugs
-  as possible, to make it as light and fast as possible on every kind of PC, including less powerful ones, and to make
-  it rock-solid and efficient.
-- **1.6.0 will bring in the pull requests that @CJKaufman has sent**, such as the games launcher, the widgets tab and
-  the clipboard flyout, once 1.5.0 has made the ground solid.
+Fixes for two screens with different refresh rates and for low-power laptops.
+
+- **Two screens, smoother:** animations, the dock and the search wave now follow the refresh rate of the screen they
+  are on, so a 75 Hz monitor next to a 165 Hz laptop no longer stutters. A window minimizing from one screen to the
+  dock on the other keeps the pace of the screen it is crossing.
+- **Capsules and Island menus on small screens:** on laptops with a high scale the right-click menus fell back to the
+  Droplet look. Now they keep the style you picked, and join into one piece only if the expanded menu doesn't fit.
+- **Snappier menus:** the mouse no longer lags for up to a second while a glass menu opens.
+- **Lighter glass windows:** search, control center and settings no longer wait for the screen on every redraw.
+- **Newly installed apps** show up in search and in the app list without restarting FluidWin.
+
+## What's new in 1.6.0
+
+Mostly fixes and polish, plus a games library and new looks for menus and previews.
+
+- **Games library** (PR #25 by @CJKaufman): a Games view that finds your games from Steam, Epic, GOG, Xbox, EA app,
+  Ubisoft and Battle.net, with their artwork. Turn on its dock button in Settings > **Games**; it is off by default.
+- **Better full-screen game detection** (from PR #34 by @CJKaufman): Unreal, Unity, Source and other engine windows,
+  and the games in your library, are recognized, so the dock stays out of the way.
+- **The notch steps aside** (#57): when an app window sits under it, the notch shrinks to a thin line, so you can see
+  and click the browser tabs below. Rest the mouse on the top edge of the screen to open it.
+- **Liquid glass menus and previews:** new styles for the right-click menus (Droplet, Capsules, Island) and for the dock
+  window previews (Pedestal, Fan, List), in Settings > General.
+- **12-hour clock** (#60).
+- **Close background apps** from the control center: Close first, then Force quit if the app doesn't respond.
+- **Fixes:** an app that moved to a new folder after an update can be added to the dock again (#61), Latin text is no
+  longer reversed in Arabic, dragging a file out of the Downloads stack no longer freezes FluidWin, the clipboard
+  history no longer copies an item again when you reuse it, glass windows redraw after a graphics driver reset, and
+  many small fixes from a deep code review.
+- **Turkish:** two strings polished and the Turkish README updated (PR #52 by @bugycugy).
 
 ## What it does
 
@@ -130,6 +157,39 @@ language (eight of them), the shape of the corners, how the dock glass looks, an
 </p>
 
 ...and a lot more.
+
+## What's new in 1.5.1
+
+- **Drag files onto the dock:** hold a dragged file over an app's icon and its window comes to the front; drop it on
+  the icon and the app opens it (#55).
+- **Minimized windows in Alt+Tab:** the overview now shows them too, as a tile with the app icon; pick one to restore
+  it. You can turn this off in Settings > Keyboard and mouse (#53).
+- **Clicking a notification** brings the app's open window to the front instead of opening a new one (#54).
+
+## What's new in 1.5.0
+
+A release about going deep: three full code reviews, a whole morning of stress tests, and the bugs they found fixed.
+A few small things you asked for came along too.
+
+- **Lighter on video memory:** dragged windows now fade into a clean tile in the window's own color, with the FluidWin
+  logo engraved in the middle, and fade back when you let go. The old live preview used a Windows capture feature
+  that keeps a window-sized piece of video memory for every drag until the app closes. You can turn it back on in
+  Settings > Animations > **Live windows**.
+- **Notch size:** small, normal or large, in Settings > Notch & notifications (#48).
+- **Keyboard layout in the control center:** with two or more layouts installed, a button shows the active one (ENG,
+  ITA...); click to switch, right-click for the list (#42, idea from PR #44 by @CJKaufman).
+- **Notifications and calendar** grow out of the dock glass, like the control center.
+- **Light and dark theme:** the control center and the launcher follow the dock glass (light text on a dark dock even
+  with the light theme), and switching the theme fades smoothly instead of flashing.
+- **Switching virtual desktops** with Ctrl+Win+Left/Right fades smoothly.
+- Win + mouse (scroll or click) no longer opens the launcher (PR #43), the dock icons stay still while a panel is
+  open (PR #47), and Downloads and the Recycle Bin can be hidden from the dock (PR #38, #27), all by @CJKaufman.
+- **Fixes:** apps opened from the dock start in their own folder (#39), Rename in the right-click menu renames the
+  item you clicked, clicking the dock date closes the panel again, the notch shelf keeps files while you drag them
+  out, the right-click menu and the Win shortcuts work right after locking the PC with Win+L, and FluidWin's safety
+  process restarts itself if something closes it.
+- **Faster and quieter:** pinned apps load in the background, FluidWin wakes up less often when idle, and it keeps
+  less video memory at rest.
 
 ## What's new in 1.4.0
 
@@ -334,6 +394,10 @@ The source code is public, so anyone can inspect how FluidWin works and judge th
 
 It's all here, in C++. To build it you need [MSYS2](https://www.msys2.org) with `mingw-w64-ucrt-x86_64-gcc`, then
 run `compila.ps1`.
+
+## Translations
+
+Thanks to the people who translated FluidWin: Turkish by @bugycugy, Arabic by @ahmdmusa.
 
 ## License
 
