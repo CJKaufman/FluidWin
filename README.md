@@ -19,6 +19,8 @@ Thank you to everyone who’s tried FluidWin, reported a bug, contributed, or to
 
 **Let’s reach for the stars. ✨**
 
+---
+
 **Windows 11, made more fluid.**
 
 FluidWin is a free, open-source desktop layer that reimagines how you launch apps, manage windows, and interact with Windows 11. Quit it and your original taskbar comes back.
