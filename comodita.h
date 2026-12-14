@@ -22,6 +22,10 @@ constexpr ULONGLONG SEMPRE = ~0ULL;   // finche' non lo si spegne
 
 struct Stato {
     ULONGLONG svegliaFino = 0, silenzioFino = 0;   // GetTickCount64 di fine; 0 spento
+    // l'ora di fine da mostrare (FILETIME UTC), fissata all'accensione: ricalcolata a ogni disegno da "adesso + quanto
+    // manca" oscillava di qualche ms fra due orologi diversi, e "fino alle 8:00" tremolava con "7:59" (segnalato
+    // dall'utente sul portatile)
+    ULONGLONG svegliaOra = 0, silenzioOra = 0;
     bool sveglioApplicato = false;
     ULONGLONG timerFino = 0, timerDurata = 0;      // timer in corso
     bool timerSuona = false; ULONGLONG suonaFino = 0;   // timer finito: suona
@@ -66,9 +70,21 @@ inline void applica() {
     SetThreadExecutionState(si ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) : ES_CONTINUOUS);
 }
 
+// adesso + ms, come FILETIME UTC (per l'ora di fine da mostrare)
+inline ULONGLONG oraFra(ULONGLONG ms) {
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    return (((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) + ms * 10000;
+}
 // durata in ms (0 spegne, SEMPRE finche' non lo si spegne)
-inline void tieniSveglio(ULONGLONG ms) { stato().svegliaFino = ms == 0 ? 0 : ms == SEMPRE ? SEMPRE : GetTickCount64() + ms; applica(); }
-inline void nonDisturbare(ULONGLONG ms) { stato().silenzioFino = ms == 0 ? 0 : ms == SEMPRE ? SEMPRE : GetTickCount64() + ms; }
+inline void tieniSveglio(ULONGLONG ms) {
+    stato().svegliaFino = ms == 0 ? 0 : ms == SEMPRE ? SEMPRE : GetTickCount64() + ms;
+    stato().svegliaOra = ms == 0 || ms == SEMPRE ? 0 : oraFra(ms);
+    applica();
+}
+inline void nonDisturbare(ULONGLONG ms) {
+    stato().silenzioFino = ms == 0 ? 0 : ms == SEMPRE ? SEMPRE : GetTickCount64() + ms;
+    stato().silenzioOra = ms == 0 || ms == SEMPRE ? 0 : oraFra(ms);
+}
 
 inline bool timerAttivo() { return stato().timerFino != 0; }
 inline bool timerSuona() { return stato().timerSuona; }
@@ -110,19 +126,17 @@ inline void controlla() {
     applica();
 }
 
-// "Fino alle 15:30", "Finche' non lo spegni" o "Spento"
-inline std::wstring descrivi(ULONGLONG fino) {
+// "Fino alle 15:30", "Finche' non lo spegni" o "Spento". fino: la scadenza (GetTickCount64); oraFine: l'ora di fine
+// fissata all'accensione (FILETIME UTC). Mezzo secondo in piu' prima di togliere i secondi: "domani alle 8" calcolato
+// un istante prima non diventa "7:59"
+inline std::wstring descrivi(ULONGLONG fino, ULONGLONG oraFine) {
     if (!fino) return testi::t(L"Spento", L"Off");
     if (fino == SEMPRE) return testi::t(L"Finché non lo spegni", L"Until turned off");
-    const ULONGLONG t = GetTickCount64();
-    const ULONGLONG resto = fino > t ? fino - t : 0;
-    FILETIME ft; GetSystemTimeAsFileTime(&ft);
-    ULARGE_INTEGER u; u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
-    u.QuadPart += resto * 10000;   // da ms a unita' da 100 ns
-    ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    ULARGE_INTEGER u; u.QuadPart = oraFine + 5000000;   // + 0,5 s (unita' da 100 ns)
+    FILETIME ft; ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
     SYSTEMTIME su, sl; FileTimeToSystemTime(&ft, &su); SystemTimeToTzSpecificLocalTime(nullptr, &su, &sl);
     wchar_t b[64];
-    swprintf(b, 64, testi::t(L"Fino alle %d:%02d", L"Until %d:%02d"), sl.wHour, sl.wMinute);
+    swprintf(b, 64, testi::t(L"Fino alle %ls", L"Until %ls"), testi::ora(sl.wHour, sl.wMinute).c_str());
     return b;
 }
 

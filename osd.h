@@ -16,6 +16,7 @@ public:
     // livello 0..1; muto. Ricomincia il conto alla rovescia se e' gia' a schermo
     void mostra(float livello, bool muto) {
         if (!v.fin) return;
+        KillTimer(v.fin, 2);
         livelloObj = livello; this->muto = muto;
         const ULONGLONG ora = vetro::ms();
         if (stato == 0) {   // da nascosto: entra
@@ -31,15 +32,37 @@ public:
             livelloVis = livello;
             t0 = ora; stato = 1;
             vetro::battito(v.fin, 1);
-        } else if (stato == 3) { stato = 1; t0 = ora - (ULONGLONG)(k * 180); }   // stava uscendo: torna
+        } else if (stato == 3) {
+            stato = 1; t0 = ora - (ULONGLONG)(k * 180);
+            vetro::battito(v.fin, 1);
+        } else if (stato == 2 && std::fabs(livelloObj - livelloVis) < 0.002f) {
+            livelloVis = livelloObj;
+            tFine = ora + 1400;
+            disegna();
+            SetTimer(v.fin, 2, 1400, nullptr);
+            return;
+        } else {
+            vetro::battito(v.fin, 1);
+        }
         tFine = ora + 1400;
         disegna();
     }
 
-    void chiudi() { if (v.fin) vetro::fermaBattito(v.fin, 1); if (fmt) fmt->Release(); fmt = nullptr; v.chiudi(); }
+    void chiudi() {
+        if (v.fin) { KillTimer(v.fin, 2); vetro::fermaBattito(v.fin, 1); }
+        rilasciaGeometrie();
+        if (fmt) fmt->Release();
+        fmt = nullptr;
+        v.chiudi();
+    }
 
     bool messaggio(HWND, UINT m, WPARAM w, LPARAM, LRESULT& r) {
         if (m == WM_TIMER && w == 1) { passo(); r = 0; return true; }
+        if (m == WM_TIMER && w == 2) {
+            KillTimer(v.fin, 2);
+            if (stato == 2) { stato = 3; t0 = vetro::ms(); vetro::battito(v.fin, 1); }
+            r = 0; return true;
+        }
         if (m == WM_PAINT) { disegna(); r = 0; return true; }
         if (m == WM_MOUSEACTIVATE) { r = MA_NOACTIVATE; return true; }
         return false;
@@ -48,7 +71,10 @@ public:
 private:
     vetro::Finestra v;
     IDWriteTextFormat* fmt = nullptr;
-    float fDpi = 0;   // scala a cui e' fatto fmt
+    ID2D1PathGeometry* gCono = nullptr;
+    ID2D1PathGeometry* gOnda[2]{};
+    float fDpi = 0, gDpi = 0;   // scala a cui sono fatti fmt e le geometrie fisse
+    int gH = 0;
     int stato = 0;   // 0 nascosto, 1 entra, 2 fermo, 3 esce
     ULONGLONG t0 = 0, tFine = 0;
     double k = 0;
@@ -64,29 +90,61 @@ private:
             k = 1 - std::min(1.0, (ora - t0) / 220.0);
             if (k <= 0) { stato = 0; vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); return; }
         }
-        livelloVis += (livelloObj - livelloVis) * 0.35f;   // la barra scorre fino al valore nuovo
+        if (std::fabs(livelloObj - livelloVis) < 0.002f) livelloVis = livelloObj;
+        else livelloVis += (livelloObj - livelloVis) * 0.35f;   // la barra scorre fino al valore nuovo
         const double e = vetro::uscita(k);
         SetWindowPos(v.fin, HWND_TOPMOST, x, y - (int)std::lround((1 - e) * 12 * v.dpi), 0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
         v.alfa(e);
         disegna();
+        // fermo con il livello gia' arrivato: si spegne il battito continuo e si aspetta solo la scadenza
+        if (stato == 2 && livelloVis == livelloObj && ora < tFine) {
+            vetro::fermaBattito(v.fin, 1);
+            SetTimer(v.fin, 2, (UINT)std::max<ULONGLONG>(1, tFine - ora), nullptr);
+        }
+    }
+
+    void rilasciaGeometrie() {
+        if (gCono) { gCono->Release(); gCono = nullptr; }
+        for (auto*& a : gOnda) if (a) { a->Release(); a = nullptr; }
+        gDpi = 0; gH = 0;
+    }
+
+    void preparaGeometrie() {
+        if (gCono && gDpi == v.dpi && gH == v.H) return;
+        rilasciaGeometrie();
+        if (!v.f2d) return;
+        const float d = v.dpi, sx = 22 * d, cy = v.H / 2.0f;
+        ID2D1GeometrySink* sg = nullptr;
+        if (SUCCEEDED(v.f2d->CreatePathGeometry(&gCono)) && SUCCEEDED(gCono->Open(&sg))) {
+            sg->BeginFigure({sx - 6 * d, cy - 3.5f * d}, D2D1_FIGURE_BEGIN_FILLED);
+            const D2D1_POINT_2F p[] = {{sx - 2 * d, cy - 3.5f * d}, {sx + 3 * d, cy - 8 * d}, {sx + 3 * d, cy + 8 * d}, {sx - 2 * d, cy + 3.5f * d}, {sx - 6 * d, cy + 3.5f * d}};
+            sg->AddLines(p, 5); sg->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (FAILED(sg->Close())) { gCono->Release(); gCono = nullptr; }
+            sg->Release();
+        } else if (gCono) { gCono->Release(); gCono = nullptr; }
+        for (int i = 0; i < 2; i++) {
+            const float r = (i == 0 ? 6.5f : 11.0f) * d;
+            ID2D1GeometrySink* s = nullptr;
+            if (SUCCEEDED(v.f2d->CreatePathGeometry(&gOnda[i])) && SUCCEEDED(gOnda[i]->Open(&s))) {
+                s->BeginFigure({sx + 3 * d + r * 0.6f, cy - r * 0.8f}, D2D1_FIGURE_BEGIN_HOLLOW);
+                s->AddArc(D2D1::ArcSegment({sx + 3 * d + r * 0.6f, cy + r * 0.8f}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                s->EndFigure(D2D1_FIGURE_END_OPEN);
+                if (FAILED(s->Close())) { gOnda[i]->Release(); gOnda[i] = nullptr; }
+                s->Release();
+            } else if (gOnda[i]) { gOnda[i]->Release(); gOnda[i] = nullptr; }
+        }
+        gDpi = v.dpi; gH = v.H;
     }
 
     void disegna() {
         if (!v.inizia()) return;
+        preparaGeometrie();
         const float d = v.dpi, W = (float)v.W, H = (float)v.H, cy = H / 2;
         const D2D1_COLOR_F ink = v.inchiostro();
         // altoparlante
         const float sx = 22 * d;
         v.pen->SetColor(ink);
-        // (Open puo' fallire anche con la geometria creata: R20261121-002056-S17)
-        ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* sg = nullptr;
-        if (SUCCEEDED(v.f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&sg))) {
-            sg->BeginFigure({sx - 6 * d, cy - 3.5f * d}, D2D1_FIGURE_BEGIN_FILLED);
-            const D2D1_POINT_2F p[] = {{sx - 2 * d, cy - 3.5f * d}, {sx + 3 * d, cy - 8 * d}, {sx + 3 * d, cy + 8 * d}, {sx - 2 * d, cy + 3.5f * d}, {sx - 6 * d, cy + 3.5f * d}};
-            sg->AddLines(p, 5); sg->EndFigure(D2D1_FIGURE_END_CLOSED); sg->Close(); sg->Release();
-            v.rt->FillGeometry(g, v.pen);
-        }
-        if (g) g->Release();
+        if (gCono) v.rt->FillGeometry(gCono, v.pen);
         const float liv = muto ? 0.0f : livelloVis;
         if (muto) {
             v.rt->DrawLine({sx + 7 * d, cy - 4 * d}, {sx + 15 * d, cy + 4 * d}, v.pen, 1.8f * d);
@@ -94,15 +152,7 @@ private:
         } else {
             for (int i = 0; i < 2; i++) {
                 if (liv < (i == 0 ? 0.01f : 0.5f)) break;
-                const float r = (i == 0 ? 6.5f : 11.0f) * d;
-                ID2D1PathGeometry* a = nullptr;
-                if (FAILED(v.f2d->CreatePathGeometry(&a))) break;
-                ID2D1GeometrySink* s = nullptr;
-                if (FAILED(a->Open(&s))) { a->Release(); break; }
-                s->BeginFigure({sx + 3 * d + r * 0.6f, cy - r * 0.8f}, D2D1_FIGURE_BEGIN_HOLLOW);
-                s->AddArc(D2D1::ArcSegment({sx + 3 * d + r * 0.6f, cy + r * 0.8f}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-                s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-                v.rt->DrawGeometry(a, v.pen, 1.8f * d); a->Release();
+                if (gOnda[i]) v.rt->DrawGeometry(gOnda[i], v.pen, 1.8f * d);
             }
         }
         // barra

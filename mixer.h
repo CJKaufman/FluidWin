@@ -40,7 +40,14 @@ class Mixer {
 public:
     std::vector<Uscita> uscite;   // la predefinita per prima; le altre solo se ci suona qualcosa
 
-    ~Mixer() { libera(); }
+    ~Mixer() { chiudi(); }
+
+    // Chiusura esplicita sul thread principale, prima di un eventuale CoUninitialize:
+    // ExitProcess salta i distruttori statici, mentre un futuro ritorno dal main potrebbe eseguirli troppo tardi.
+    void chiudi() {
+        libera();
+        if (en) { en->Release(); en = nullptr; }
+    }
 
     void leggi() {
         libera();

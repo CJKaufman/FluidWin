@@ -64,11 +64,25 @@ public:
 
     void avvia() {
         if (thread) return;
+        fine = false; daRileggere = true;
         evento = CreateEventW(nullptr, FALSE, TRUE, nullptr);   // parte subito con una lettura
+        if (!evento) return;
         thread = CreateThread(nullptr, 0, lavoro, this, 0, nullptr);
+        if (!thread) { CloseHandle(evento); evento = nullptr; }
     }
 
-    void rileggi() { SetEvent(evento); }
+    // Si attende prima di distruggere l'oggetto: un timeout lascia gli handle validi per riprovare.
+    bool ferma(DWORD ms) {
+        fine = true;
+        if (!thread) return true;
+        SetEvent(evento);
+        if (WaitForSingleObject(thread, ms) != WAIT_OBJECT_0) return false;
+        CloseHandle(thread); thread = nullptr;
+        CloseHandle(evento); evento = nullptr;
+        return true;
+    }
+
+    void rileggi() { daRileggere = true; SetEvent(evento); }
     // (una richiesta per radio: prima Wi-Fi e Bluetooth avevano un posto solo, e il secondo clic cancellava il primo,
     // R20261121-001738-S6)
     void impostaRadio(int tipo /* 1 Wi-Fi, 3 Bluetooth */, bool acceso) {
@@ -164,21 +178,31 @@ public:
 
 private:
     HANDLE thread = nullptr, evento = nullptr;
+    std::atomic<bool> fine{false};
+    std::atomic<bool> daRileggere{true};   // lettura completa (radio e monitor): all'avvio, con rileggi() e cambio di schermo
     std::atomic<int> richiestaWifi{-1}, richiestaBt{-1};
     struct Lum { int v = -1; long long schermo = 0; };
     std::mutex mLum; Lum lum;   // richiesta di luminosita' (v -1 = nessuna)
 
     static DWORD WINAPI lavoro(LPVOID p) {
         Sistema* s = (Sistema*)p;
-        RoInitialize(RO_INIT_MULTITHREADED);
+        const HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+        if (FAILED(hr)) return 0;
         for (;;) {
             if (WaitForSingleObject(s->evento, INFINITE) != WAIT_OBJECT_0) break;
+            if (s->fine) break;
             const int rw = s->richiestaWifi.exchange(-1), rb = s->richiestaBt.exchange(-1);
             Lum rl; { std::lock_guard<std::mutex> g(s->mLum); rl = s->lum; s->lum = Lum{}; }
-            s->radio(rw, rb);
-            s->monitor(rl.v, rl.v >= 0 ? rl.schermo : s->centroSchermo.load());
+            // ognuno il suo: un clic su Wi-Fi o Bluetooth rileggeva anche il monitor (DDC/CI sul bus I2C, 50-300 ms e
+            // oltre: il clic dopo aspettava), e un passo della luminosita' rileggeva le radio (revisione di Gemini 2.6)
+            const bool tutto = s->daRileggere.exchange(false);
+            if (tutto || rw >= 0 || rb >= 0) s->radio(rw, rb);
+            if (tutto || rl.v >= 0) s->monitor(rl.v, rl.v >= 0 ? rl.schermo : s->centroSchermo.load());
             s->pronto = true;
         }
+        // WMI appartiene a questo thread: va rilasciato prima di chiudere il suo appartamento COM.
+        s->wmi.Reset();
+        RoUninitialize();
         return 0;
     }
 
@@ -190,11 +214,12 @@ private:
         RoGetActivationFactory(cl, __uuidof(IInspectable), (void**)&fab);
         WindowsDeleteString(cl);
         if (!fab) return;
-        static const IID IID_Fabbrica = {0x00000035, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        ULONG c = 0; IID* ids = nullptr; fab->GetIids(&c, &ids);
+        // SDK 10.0.26100, windows.devices.radios.h: GetRadiosAsync e' lo slot 6 di IRadioStatics;
+        // l'ordine di GetIids non identifica l'interfaccia a cui appartiene quello slot.
+        static const IID IID_RadioStatics = {0x5fb6a12e, 0x67cb, 0x46ae, {0xaa, 0xe9, 0x65, 0x91, 0x9f, 0x86, 0xef, 0xf4}};
         void* st = nullptr;
-        for (ULONG i = 0; i < c && !st; i++) if (!IsEqualIID(ids[i], IID_Fabbrica)) fab->QueryInterface(ids[i], &st);
-        CoTaskMemFree(ids); fab->Release();
+        fab->QueryInterface(IID_RadioStatics, &st);
+        fab->Release();
         if (!st) return;
         void* op = nullptr;
         metodoS<HRESULT (STDMETHODCALLTYPE*)(void*, void**)>(st, 6)(st, &op);   // GetRadiosAsync
