@@ -88,6 +88,7 @@ inline void appSotto(const std::wstring& rel, std::vector<std::wstring>& app, in
     DWORD sotto = 0, valori = 0;
     RegQueryInfoKeyW(c, nullptr, nullptr, nullptr, &sotto, nullptr, nullptr, &valori, nullptr, nullptr, nullptr, nullptr);
     std::vector<std::wstring> figli;
+    figli.reserve(sotto);
     for (DWORD i = 0; i < sotto; i++) {
         wchar_t nome[512]; DWORD ln = 512;
         if (RegEnumKeyExW(c, i, nome, &ln, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
@@ -201,9 +202,21 @@ public:
     ULONGLONG ultimaLettura() const { return tLettura; }
 
     // dal notch: la notifica mostrata e' sparita (si passa alla prossima), clic per aprirla, x per toglierla
-    void notchFinito() { if (stato == 4) { stato = 0; if (attivo && !coda.empty()) entra(); } }
+    void notchFinito() {
+        if (stato == 4) {
+            stato = 0;
+            aggiornaTimerSblocco();
+            if (attivo && !coda.empty()) entra();
+        }
+    }
+    // clic sulla notifica: la finestra gia' aperta dell'app, se c'e' (dal dock, #54), altrimenti l'app dal suo AUMID
+    std::function<bool(const std::wstring&, const std::wstring&)> apriApp;
+    void apriAppDi(const notifiche::Notifica& n) {
+        if (apriApp) apriApp(n.aumid, n.app);
+        else if (!n.aumid.empty()) ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + n.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     void apriAttuale() {
-        if (!attuale.aumid.empty()) ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + attuale.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        apriAppDi(attuale);
         lettore.rimuovi(attuale.id);
     }
     void togliAttuale() { lettore.rimuovi(attuale.id); }
@@ -219,12 +232,13 @@ public:
             if (!v.fin && !v.crea(L"FluidWin.Banner", vetro::procedura<Banner>, this, false)) { attivo = false; return; }
             primaLettura = true; soglia = 0;
             { FILETIME ft; GetSystemTimeAsFileTime(&ft); tAttivo = (INT64)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime); }
-            // i banner di Windows si spengono alla prima lettura riuscita (vedi controlla), non qui: senza il permesso
+            // i banner di Windows si spengono nel thread di lettura alla prima lettura riuscita, non qui: senza il permesso
             // di leggere le notifiche sparivano quelli di Windows e FluidWin non ne mostrava (R20261121-002056-S1)
             avviaLettura();
-            SetTimer(v.fin, 2, 250, nullptr);
+            aggiornaTimerSblocco();
         } else {
-            if (v.fin) { KillTimer(v.fin, 2); nascondi(); }
+            if (v.fin) nascondi();
+            aggiornaTimerSblocco();
             fermaLettura();
             coda.clear();
             const int restano = ripristinaBannerWindows();
@@ -242,7 +256,17 @@ public:
         switch (m) {
             case WM_TIMER:
                 if (w == 1) passo();
-                if (w == 2) controlla();
+                // (anche il silenzio, a banner visibile: senza il controllo periodico di prima, un banner gia' a
+                // schermo restava sopra un'app passata a tutto schermo, R20261129-012511-S1; ora sparisce entro 2 s)
+                if (w == 2) {
+                    if (silenzio && silenzio()) { coda.clear(); if (stato != 0 && stato != 4) nascondi(); }
+                    else sblocca();
+                    aggiornaTimerSblocco();
+                }
+                return true;
+            case WM_APP + 2:
+                controlla();
+                aggiornaTimerSblocco();
                 return true;
             case WM_PAINT: disegna(); return true;
             case WM_MOUSEACTIVATE: r = MA_NOACTIVATE; return true;
@@ -258,7 +282,7 @@ public:
                 if (stato == 0) return true;
                 if (sullaX(GET_X_LPARAM(l), GET_Y_LPARAM(l))) lettore.rimuovi(attuale.id);
                 else {
-                    if (!attuale.aumid.empty()) ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + attuale.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    apriAppDi(attuale);
                     lettore.rimuovi(attuale.id);
                 }
                 esci();
@@ -281,34 +305,100 @@ private:
     ULONGLONG t0 = 0, tFine = 0;
     double k = 0;
     int x = 0, y = 0;
-    ULONGLONG tScansione = 0;
+    bool timerSblocco = false;
     // Finche' non arriva una lista completa (oltre 500 notifiche Windows non la da' mai): sono nuove solo quelle piu'
     // recenti dell'istante in cui i banner si sono accesi (FILETIME; 0 = c'e' stata una lista completa, conta "viste").
     // Non la piu' nuova della prima lista: le voci illeggibili mancano, e una piu' recente comparsa poi sembrava nuova
     // (R20261121-141020-S3, S4)
     INT64 soglia = 0, tAttivo = 0;
 
-    // La lettura delle notifiche aspetta Windows (decine di millisecondi): la fa un thread a parte, ogni secondo e
-    // mezzo, cosi' il thread principale (che disegna le animazioni) non si ferma mai
+    // La lettura delle notifiche e lo spegnimento dei banner di Windows nel registro girano in un thread a parte ogni
+    // secondo e mezzo: il thread principale viene svegliato con WM_APP + 2 solo quando la lista cambia davvero
     std::thread lavoro;
     std::atomic<bool> basta{false};
+    HANDLE eventoFerma = nullptr;
     std::mutex mx;
     std::vector<notifiche::Notifica> letta;
     bool nuova = false, lettaTutte = false;   // lettaTutte: la lista letta e' completa (vedi controlla)
     std::atomic<ULONGLONG> tLettura{0};   // ultima lettura riuscita (il thread di lettura e' vivo)
 
+    // il timer di sicurezza (sblocca) serve solo mentre una notifica e' effettivamente in mostra (stato != 0)
+    void aggiornaTimerSblocco() {
+        const bool serve = attivo && stato != 0 && v.fin != nullptr;
+        if (serve == timerSblocco) return;
+        timerSblocco = serve;
+        if (serve) SetTimer(v.fin, 2, 2000, nullptr);
+        else if (v.fin) KillTimer(v.fin, 2);
+    }
+
     void avviaLettura() {
         if (lavoro.joinable()) return;
         basta = false;
-        lavoro = std::thread([this] {
+        if (!eventoFerma) eventoFerma = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        else ResetEvent(eventoFerma);
+        const HWND fin = v.fin;
+        lavoro = std::thread([this, fin] {
             RoInitialize(RO_INIT_MULTITHREADED);
             {
                 notifiche::Lettore l;
+                bool primaScansione = true, consegnataPrima = false, ultimaTutte = false;
+                ULONGLONG tScansione = 0;
+                std::unordered_set<std::wstring> appSpente;
+                std::vector<std::pair<UINT32, INT64>> ultimiId;
+                ULONGLONG tLetta = 0;
                 while (!basta) {
+                    // Ogni lettura costa a Windows ~15 ms di CPU (GetNotificationsAsync prepara tutto l'elenco: ~1% di un
+                    // core a 1,5 s, misura del 29/11) e alle app desktop non avvisa dei cambiamenti. Con l'utente al PC
+                    // si legge ogni 1,5 s; senza input da 2 minuti ogni 6 s (il banner di chi non guarda puo' aspettare),
+                    // controllando ogni 1,5 s, cosi' al ritorno dell'utente si torna subito al ritmo pieno
+                    LASTINPUTINFO li{sizeof li};
+                    const bool presente = !GetLastInputInfo(&li) || GetTickCount() - li.dwTime < 120000;
+                    if (!presente && tLetta && GetTickCount64() - tLetta < 6000) {
+                        if (eventoFerma) { if (WaitForSingleObject(eventoFerma, 1500) == WAIT_OBJECT_0) break; }
+                        else for (int i = 0; i < 15 && !basta; i++) Sleep(100);
+                        continue;
+                    }
+                    tLetta = GetTickCount64();
                     std::vector<notifiche::Notifica> lista;
                     bool tutte = false;
-                    if (l.leggi(lista, &tutte)) { std::lock_guard<std::mutex> g(mx); letta = std::move(lista); lettaTutte = tutte; nuova = true; tLettura = GetTickCount64(); }
-                    for (int i = 0; i < 15 && !basta; i++) Sleep(100);
+                    if (l.leggi(lista, &tutte)) {
+                        const ULONGLONG ora = GetTickCount64();
+                        tLettura = ora;
+                        // alla prima lettura riuscita e poi ogni mezzo minuto si spengono i banner nativi delle app nuove,
+                        // fuori dal thread principale (zero scansioni del registro sul thread UI)
+                        if (primaScansione || ora - tScansione > 30000) {
+                            spegniBannerTutte();
+                            appSpente.clear();
+                            tScansione = ora;
+                            primaScansione = false;
+                        }
+                        std::vector<std::pair<UINT32, INT64>> idOra;
+                        idOra.reserve(lista.size());
+                        for (const auto& n : lista) {
+                            idOra.emplace_back(n.id, n.quando);
+                            if (!n.aumid.empty() && !diSistema(n.aumid) && appSpente.insert(n.aumid).second)
+                                spegniBannerWindows(n.aumid);
+                        }
+                        if (!consegnataPrima || tutte != ultimaTutte || idOra != ultimiId) {
+                            ultimiId = std::move(idOra);
+                            ultimaTutte = tutte;
+                            consegnataPrima = true;
+                            bool avvisa = false;
+                            {
+                                std::lock_guard<std::mutex> g(mx);
+                                avvisa = !nuova;
+                                letta = std::move(lista);
+                                lettaTutte = tutte;
+                                nuova = true;
+                            }
+                            if (avvisa && fin) PostMessageW(fin, WM_APP + 2, 0, 0);
+                        }
+                    }
+                    if (eventoFerma) {
+                        if (WaitForSingleObject(eventoFerma, 1500) == WAIT_OBJECT_0) break;
+                    } else {
+                        for (int i = 0; i < 15 && !basta; i++) Sleep(100);
+                    }
                 }
                 l.chiudi();   // prima di RoUninitialize (FW-AUDIT-011)
             }
@@ -318,7 +408,9 @@ private:
 
     void fermaLettura() {
         basta = true;
+        if (eventoFerma) SetEvent(eventoFerma);
         if (lavoro.joinable()) lavoro.join();
+        if (eventoFerma) { CloseHandle(eventoFerma); eventoFerma = nullptr; }
         nuova = false;
     }
 
@@ -331,9 +423,6 @@ private:
             if (!nuova) return;
             lista = std::move(letta); completa = lettaTutte; nuova = false;
         }
-        // (qui la lettura e' riuscita: FluidWin vede le notifiche, quindi puo' prendere il posto dei banner di Windows)
-        // alla prima lettura e poi le app nuove (installate o che notificano per la prima volta) ogni mezzo minuto
-        if (primaLettura || GetTickCount64() - tScansione > 30000) { spegniBannerTutte(); tScansione = GetTickCount64(); }
         // sopra un gioco o un video a tutto schermo un banner in primo piano lo fa uscire dal tutto schermo (o lo
         // riduce a icona): li' le notifiche non compaiono, restano nel centro notifiche come fa Windows
         const bool zitto = silenzio && silenzio();
@@ -345,12 +434,10 @@ private:
             conteggi(c);
         }
         std::unordered_set<UINT32> ora;
-        std::unordered_set<std::wstring> spente;   // una volta per app a lista: prima fino a 500 letture del registro (S5)
         for (auto it = lista.rbegin(); it != lista.rend(); ++it) {   // dalla piu' vecchia: in coda nell'ordine di arrivo
             const auto& n = *it;
             ora.insert(n.id);
             if (diSistema(n.aumid)) continue;   // le mostra Windows
-            if (spente.insert(n.aumid).second) spegniBannerWindows(n.aumid);   // da qui in poi le notifiche di quest'app le mostra FluidWin
             // alla prima lettura quelle gia' presenti non si mostrano
             if (!primaLettura && !zitto && !viste.count(n.id) && (soglia == 0 || n.quando >= soglia)) {   // (anche alla stessa data: R20261121-142449)
                 coda.push_back(n);
@@ -396,7 +483,7 @@ private:
         if (nelNotch) {   // dal notch, se si vede
             std::vector<UINT> px; int iw = 0, ih = 0;
             iconaPer(attuale, px, iw, ih);
-            if (nelNotch(attuale, px, iw, ih)) { stato = 4; if (registro) registro("notifica: nel notch"); return; }
+            if (nelNotch(attuale, px, iw, ih)) { stato = 4; aggiornaTimerSblocco(); if (registro) registro("notifica: nel notch"); return; }
         }
         v.aggiornaTema();
         const RECT is = isola ? isola() : vetro::areaPrincipale(true);
@@ -427,6 +514,7 @@ private:
         if (icona) { icona->Release(); icona = nullptr; }
         caricaIcona();
         stato = 1; t0 = vetro::ms(); tFine = t0 + 5500; k = 0;
+        aggiornaTimerSblocco();
         if (registro) registro("notifica: banner di vetro");
         vetro::battito(v.fin, 1);
         disegna();
@@ -434,7 +522,7 @@ private:
 
     void esci() { if (stato == 1 || stato == 2) { stato = 3; t0 = vetro::ms(); } }
 
-    void nascondi() { if (stato == 4) return; stato = 0; vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); }
+    void nascondi() { if (stato == 4) return; stato = 0; aggiornaTimerSblocco(); vetro::fermaBattito(v.fin, 1); ShowWindow(v.fin, SW_HIDE); }
 
     void passo() {
         const ULONGLONG ora = vetro::ms();
@@ -474,9 +562,9 @@ private:
             v.rt->FillRoundedRectangle({{ix, iy, ix + il, iy + il}, 9 * d, 9 * d}, v.pen);
         }
         const float tx = ix + il + 14 * d, tr = W - 40 * d;
-        v.testo(attuale.app.empty() ? std::wstring(testi::t(L"Notifica", L"Notification")) : attuale.app, fApp, {tx, 12 * d, tr, 28 * d}, tenue);
-        v.testo(attuale.titolo, fTitolo, {tx, 28 * d, tr + 24 * d, 48 * d}, ink);
-        v.testo(attuale.testo, fTesto, {tx, 48 * d, tr + 24 * d, 68 * d}, v.inchiostro(0.8f));
+        v.testo(attuale.app.empty() ? std::wstring(testi::t(L"Notifica", L"Notification")) : testi::latino(attuale.app), fApp, {tx, 12 * d, tr, 28 * d}, tenue);
+        v.testo(testi::latino(attuale.titolo), fTitolo, {tx, 28 * d, tr + 24 * d, 48 * d}, ink);
+        v.testo(testi::latino(attuale.testo), fTesto, {tx, 48 * d, tr + 24 * d, 68 * d}, v.inchiostro(0.8f));
         if (dentro) {   // la x per toglierla, solo col mouse sopra
             const float cx = W - 18 * d, cy = 17 * d;
             v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, sopraX ? 0.25f : 0.12f) : D2D1::ColorF(0, 0, 0, sopraX ? 0.14f : 0.07f));

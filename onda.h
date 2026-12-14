@@ -13,7 +13,9 @@
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>   // IDXGIDevice3::Trim (vedi alleggerisci)
 #include <dcomp.h>
+#include "ritmo.h"   // (ritmo dello schermo della ricerca)
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -105,10 +107,14 @@ public:
         if (!fin) return false;
         SetLayeredWindowAttributes(fin, 0, 255, LWA_ALPHA);
         BOOL niente = TRUE; DwmSetWindowAttribute(fin, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
-        sveglia = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        InitializeCriticalSection(&cs);
+        if (!sveglia) sveglia = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!csOk) { InitializeCriticalSection(&cs); csOk = true; }
         HANDLE t = sveglia ? CreateThread(nullptr, 0, giro, this, 0, nullptr) : nullptr;
-        if (!t) { DestroyWindow(fin); fin = nullptr; return false; }
+        if (!t) {
+            if (sveglia) { CloseHandle(sveglia); sveglia = nullptr; }
+            DestroyWindow(fin); fin = nullptr;
+            return false;
+        }
         CloseHandle(t);
         return true;
     }
@@ -141,8 +147,13 @@ public:
     void controlla() {
         if (!fin) return;
         const LONG s = InterlockedExchange(&richiesta, 0);
-        if (s == 1) SetWindowPos(fin, sotto && IsWindowVisible(sotto) ? sotto : HWND_TOPMOST, z.left, z.top, z.right - z.left, z.bottom - z.top,
-                                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (s == 1) {
+            HWND dopo = (sotto && IsWindow(sotto) && IsWindowVisible(sotto)) ? sotto : HWND_TOPMOST;
+            if (!SetWindowPos(fin, dopo, z.left, z.top, z.right - z.left, z.bottom - z.top, SWP_NOACTIVATE | SWP_SHOWWINDOW) && dopo != HWND_TOPMOST) {
+                sotto = nullptr;
+                SetWindowPos(fin, HWND_TOPMOST, z.left, z.top, z.right - z.left, z.bottom - z.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
         // (non se nel frattempo si e' riaperta: il thread puo' aver deciso "nascondi" appena prima di apri(),
         // R20261113-010114-S2; la riapertura la rimostra comunque al suo primo fotogramma)
         else if (s == 2 && !aperta) ShowWindow(fin, SW_HIDE);
@@ -163,6 +174,7 @@ private:
     HWND fin = nullptr, sotto = nullptr;
     HANDLE sveglia = nullptr;
     CRITICAL_SECTION cs{};
+    bool csOk = false;
     RECT z{};
     struct { float x, y; } centro{};
     float scala = 1;
@@ -211,7 +223,7 @@ private:
         IDCompositionDevice* dc = nullptr; IDCompositionTarget* tg = nullptr; IDCompositionVisual* vis = nullptr;
         ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11Buffer* cb = nullptr; ID3D11BlendState* bl = nullptr;
         ID3D11Texture2D* tex = nullptr; ID3D11ShaderResourceView* srv = nullptr; ID3D11SamplerState* camp = nullptr;
-        int W = 0, H = 0, texW = 0, texH = 0;
+        int W = 0, H = 0, texW = 0, texH = 0, errori = 0;
         bool conFoto = false;   // la foto di questa apertura e' sulla GPU
         std::vector<UINT> px;
         auto rilascia = [&]() {
@@ -220,6 +232,34 @@ private:
                                  (IUnknown**)&ctx, (IUnknown**)&dev})
                 if (*u) { (*u)->Release(); *u = nullptr; }
             W = H = texW = texH = 0; conFoto = false;
+        };
+        // dopo qualche secondo di inattivita' libera la foto e riduce la swap chain a 1x1, tenendo pronti device e shader
+        auto alleggerisci = [&]() {
+            if (srv) { srv->Release(); srv = nullptr; }
+            if (tex) { tex->Release(); tex = nullptr; }
+            texW = texH = 0; conFoto = false;
+            if (sc && ctx && (W > 1 || H > 1 || rtv)) {
+                // la superficie si stacca dalla composizione prima di ridurla: DWM teneva vivo l'ultimo fotogramma
+                // presentato (grande quanto lo schermo), e a ricerca chiusa da 20 s FluidWin occupava ancora ~60 MB di
+                // memoria video in piu' (misurato con i contatori della memoria GPU per processo). Si riattacca in prepara
+                if (vis && dc) { vis->SetContent(nullptr); dc->Commit(); }
+                if (rtv) { rtv->Release(); rtv = nullptr; }
+                ctx->OMSetRenderTargets(0, nullptr, nullptr);
+                ID3D11ShaderResourceView* nulla = nullptr;
+                ctx->PSSetShaderResources(0, 1, &nulla);
+                ctx->Flush();
+                sc->ResizeBuffers(0, 1, 1, DXGI_FORMAT_UNKNOWN, 0);
+                W = H = 0;
+            }
+            // Il driver tiene da parte la memoria delle risorse liberate per riusarla, finche' l'app non chiede Trim
+            // (ClearState prima, come vuole la documentazione di IDXGIDevice3::Trim): senza, ridotta e staccata la
+            // superficie, FluidWin restava ~58 MB sopra il riposo; rilasciando tutto (esperimento) tornava giu', ma rifare
+            // device e shader a ogni Win+Tab costa tempo sui PC lenti
+            if (ctx && dev) {
+                ctx->ClearState(); ctx->Flush();
+                IDXGIDevice3* d3 = nullptr;
+                if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void**)&d3)) && d3) { d3->Trim(); d3->Release(); }
+            }
         };
         // foto dello schermo sulla GPU (la texture si riusa se la misura e' la stessa)
         auto caricaFoto = [&](int w, int h) {
@@ -252,6 +292,7 @@ private:
                 if (rtv) { rtv->Release(); rtv = nullptr; }
                 ctx->OMSetRenderTargets(0, nullptr, nullptr); ctx->Flush();
                 if (FAILED(sc->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return false;
+                if (vis && dc) { vis->SetContent(sc); dc->Commit(); }   // (staccata da alleggerisci)
             } else {
                 D3D_FEATURE_LEVEL fl;
                 if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -298,10 +339,29 @@ private:
             fotoNuova = false;
             LeaveCriticalSection(&cs);
             if (nuova && attiva) fotografa(zona, px);
-            if (!attiva) { WaitForSingleObject(sveglia, INFINITE); continue; }
+            if (!attiva) {
+                const bool occupata = tex != nullptr || rtv != nullptr || W > 1 || H > 1;
+                if (occupata && WaitForSingleObject(sveglia, 5000) == WAIT_TIMEOUT) {
+                    EnterCriticalSection(&cs);
+                    const bool ancoraFerma = !aperta;
+                    LeaveCriticalSection(&cs);
+                    if (ancoraFerma) alleggerisci();
+                } else if (!occupata) {
+                    WaitForSingleObject(sveglia, INFINITE);
+                }
+                continue;
+            }
             const int w = zona.right - zona.left, h = zona.bottom - zona.top;
-            if (w <= 0 || h <= 0 || !prepara(w, h)) {   // GPU non disponibile: niente onda (la ricerca funziona lo stesso)
-                rilascia(); rotta = true;
+            if (w <= 0 || h <= 0) {
+                px.clear();
+                EnterCriticalSection(&cs); aperta = false; LeaveCriticalSection(&cs);
+                chiedi(2);
+                continue;
+            }
+            if (!prepara(w, h)) {   // errore temporaneo della GPU: si riprova alle prossime aperture, fino a 5 di fila
+                rilascia();
+                px.clear();
+                if (++errori >= 5) rotta = true;
                 EnterCriticalSection(&cs); aperta = false; LeaveCriticalSection(&cs);
                 chiedi(2);
                 continue;
@@ -331,15 +391,26 @@ private:
             ctx->PSSetShaderResources(0, 1, &vista);
             ctx->PSSetSamplers(0, 1, &camp);
             ctx->Draw(3, 0);
-            // finita l'onda il bagliore si muove piano: basta un fotogramma ogni ~16 ms anche sugli schermi veloci
-            int intervallo = 1;
-            if (x >= 1 && fine < 0) {
-                DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-                if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.rateRefresh.uiDenominator)
-                    intervallo = std::clamp((int)std::lround((double)ti.rateRefresh.uiNumerator / ti.rateRefresh.uiDenominator / 60.0), 1, 4);
+            // Al ritmo dello schermo della ricerca, non del principale (audit sul doppio schermo, P4): su uno schermo
+            // piu' lento dell'orologio di DWM (75 Hz col principale a 165 Hz) si aspetta il suo vblank e si presenta
+            // senza intervallo. Finita l'onda il bagliore si muove piano: basta un fotogramma ogni ~16 ms anche sugli
+            // schermi veloci
+            const HMONITOR schermo = MonitorFromRect(&zona, MONITOR_DEFAULTTONEAREST);
+            const bool calma = x >= 1 && fine < 0;
+            double perSchermo = 0;
+            UINT intervallo = 1;
+            if (ritmo::piuLento(schermo, &perSchermo)) {
+                const int n = calma ? std::clamp((int)std::lround(1.0 / perSchermo / 60.0), 1, 4) : 1;
+                bool atteso = true;
+                for (int i = 0; i < n && atteso; i++) atteso = ritmo::aspettaVBlank(schermo);
+                if (atteso) intervallo = 0;
+            } else if (calma) {
+                const double pd = ritmo::periodoDwm();
+                if (pd > 0) intervallo = (UINT)std::clamp((int)std::lround(1.0 / pd / 60.0), 1, 4);
             }
             const HRESULT hr = sc->Present(intervallo, 0);
             if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { rilascia(); continue; }   // si ricrea al prossimo giro
+            if (SUCCEEDED(hr)) errori = 0;
             if (!mostrata) { mostrata = true; chiedi(1); }   // primo fotogramma pronto: ora si puo' mostrare
             if (battito && avvisa && InterlockedCompareExchange(&battitoInViaggio, 1, 0) == 0) PostMessageW(avvisa, messaggio, 1, 0);
             if (sp <= 0) {   // sfumata: sparisce e il thread si riaddormenta

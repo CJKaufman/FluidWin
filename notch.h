@@ -36,6 +36,7 @@
 #include "testi.h"
 #include "comodita.h"
 #include "sensori.h"
+#include "pool.h"   // consegna: l'esito del trascinamento fuori dal suo thread
 #include <ole2.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -49,6 +50,7 @@ enum Modo { NORMALE = 0, NASCOSTO = 2 };
 class Notch {
 public:
     inline static void (*registroScaffale)(const char*, unsigned long) = nullptr;
+    inline static void (*registro)(const char*) = nullptr;   // (solo con --log)
     std::function<void()> clic;             // clic sull'ora: le notifiche
     std::function<void(const std::wstring&)> apriMusica;   // clic sulla musica: l'app che suona (AUMID dato da Windows)
     std::function<void()> clicNotifica;     // clic sulla notifica mostrata: apre l'app
@@ -93,10 +95,21 @@ public:
         misuraOra(); bersagli(); ridisegna();
     }
 
-    // schermo su cui sta (in alto al centro) e scala del dock
+    // schermo su cui sta (in alto al centro) e scala del dock. Tutte le misure del notch passano da dpi, quindi la
+    // dimensione scelta nelle impostazioni (issue #48: su un 27" a 1080p era piccolo) e' un fattore in piu' sulla scala
     void posto(const RECT& s, float d) {
-        schermo = s; dpi = d;
+        schermo = s; dpiSchermo = d; dpi = d * grandezza;
         superficie(); misuraOra(); bersagli(true); ridisegna();
+    }
+
+    // impostazione "Dimensione del notch": 0 piccolo, 1 normale, 2 grande. Vero se e' cambiata
+    bool dimensione(int k) {
+        static constexpr float FATTORI[3] = {0.85f, 1.0f, 1.25f};
+        const float m = FATTORI[std::clamp(k, 0, 2)];
+        if (m == grandezza) return false;
+        grandezza = m;
+        if (fin) posto(schermo, dpiSchermo);   // (prima di crea basta il fattore: posto arriva dopo)
+        return true;
     }
 
     // dock acceso o spento
@@ -214,7 +227,7 @@ private:
     bool acceso = false, visibile = false, abilitato = true;
     int modoAtt = NORMALE;
     RECT schermo{};
-    float dpi = 1, fDpi = 0;
+    float dpi = 1, fDpi = 0, dpiSchermo = 1, grandezza = 1;   // dpi: scala dello schermo (dpiSchermo) per la dimensione scelta
     std::wstring testoOra, testoGiorno;
     const wchar_t *fontTesto = L"Segoe UI Variable Text", *fontTitoli = L"Segoe UI Variable Display";
     IDWriteTextFormat *fOra = nullptr, *fGiorno = nullptr, *fTitolo = nullptr, *fPiccolo = nullptr, *fTesto = nullptr, *fNumero = nullptr, *fGrande = nullptr;
@@ -230,9 +243,9 @@ private:
     // forma: larghezza, altezza e raggio inseguono il bersaglio con una molla (rimbalza un poco, come una gelatina).
     // 320 e 0,76: piu' morbida di prima (420 e 0,70), con meno rimbalzo (circa 2,5% invece di 4,6%)
     struct Molla {
-        double x = 0, v = 0, obj = 0;
+        double x = 0, v = 0, obj = 0, k = 320, z = 0.76;   // (rigidita' e smorzamento: vedi my nel notch compatto)
         bool passo(double dt) {
-            const double k = 320, c = 2 * std::sqrt(k) * 0.76;
+            const double c = 2 * std::sqrt(k) * z;
             v += (-k * (x - obj) - c * v) * dt; x += v * dt;
             if (std::fabs(x - obj) < 0.3 && std::fabs(v) < 3) { x = obj; v = 0; return false; }
             return true;
@@ -245,6 +258,10 @@ private:
     double tScena = 0, tPrec = 0;
     bool animando = false;
     D2D1_MATRIX_3X2_F base = D2D1::Matrix3x2F::Identity();   // a scomparsa: la salita sopra il bordo (contenuti)
+    // notch fisso che sale a filo o ridiscende (compatto, #57): i contenuti spariscono appena si muove e tornano quando
+    // e' giu' e fermo, cosi' nel movimento si vede solo la forma nera (chiesto dall'utente)
+    float testoVis = 1;
+    float testoVoluto() const { return abilitato && (my.obj > 0.5 || my.x > 0.5 || my.v != 0) ? 0.0f : 1.0f; }
     float alfa = 1;   // alfa della finestra (sempre piena: UpdateLayeredWindow la usa a ogni fotogramma)
 
     // contenuti
@@ -267,6 +284,66 @@ private:
     int attesa = 0, fuori = 0, pulsanteSopra = -1;
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
+    HWND fgCima = nullptr;
+    bool giuCima = false;
+    UINT periodoControllo = 0;
+    void impostaTimerControllo(UINT ms) {
+        if (!fin || !visibile || ms == periodoControllo) return;
+        periodoControllo = ms;
+        SetTimer(fin, 2, ms, nullptr);
+    }
+    // Notch compatto (issue #57): con la finestra di un'app sotto (ingrandita, o portata in cima), a riposo il notch
+    // copriva le schede del browser e i loro tasti; dopo 0,3 s col mouse sopra si apriva e prendeva anche il clic.
+    // Ora a riposo sale oltre il bordo lasciando un filo; si apre col mouse fermo sul filo (il bordo alto dello schermo).
+    // Volume, notifiche, avvisi, sveglia e scaffale scendono come sempre
+    bool coperta = false;   // c'e' la finestra di un'app nella zona del notch
+    int giroCoperta = 0;    // (si guarda ogni 5 giri di controlla: 250 ms)
+    int sottoDaGiri = 0;    // controlli di fila con un'app sotto
+    static constexpr float FILO = 5;   // px a 100% che restano sotto il bordo col notch compatto
+    struct CercaCoperta { RECT zona; bool coperta; wchar_t classe[64]; };
+    // Finestre di primo livello dall'alto in basso (EnumWindows): la prima visibile che tocca la zona, non di FluidWin,
+    // non trasparente al mouse e non nascosta da DWM, vuol dire un'app sotto il notch; il desktop (Progman, WorkerW) ferma
+    // la ricerca. Solo funzioni che non mandano messaggi alle finestre altrui (nessuna puo' bloccare FluidWin)
+    static BOOL CALLBACK cercaCoperta(HWND h, LPARAM l) {
+        CercaCoperta* c = (CercaCoperta*)l;
+        if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        RECT r{};
+        if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(h, &r);
+        RECT x{};
+        if (!IntersectRect(&x, &r, &c->zona)) return TRUE;
+        wchar_t k[16] = L"";
+        GetClassNameW(h, k, 16);
+        if (!wcscmp(k, L"Progman") || !wcscmp(k, L"WorkerW")) return FALSE;   // il desktop: sotto il notch non c'e' nessuna app
+        DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+        if (pid == GetCurrentProcessId()) return TRUE;   // dock, notch, genio e le altre finestre di FluidWin
+        const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if (ex & WS_EX_TRANSPARENT) return TRUE;   // sovrapposizioni che il mouse attraversa
+        // trasparenti del tutto: l'overlay di NVIDIA (CEF-OSC-WIDGET) e' una finestra visibile grande quanto lo schermo con
+        // alfa 0, e teneva il notch compatto anche senza app sotto
+        if (ex & WS_EX_LAYERED) {
+            BYTE a = 255; DWORD f = 0;
+            if (GetLayeredWindowAttributes(h, nullptr, &a, &f) && (f & LWA_ALPHA) && a == 0) return TRUE;
+        }
+        // le app che FluidWin anima (FluidWin.Nascosta, con alfa 1 e non 0: ALFA_INVISIBILE) non contano: la finestra
+        // vera e' gia' grande mentre la sua foto si ingrandisce, e il notch saliva a meta' animazione. Contano solo a
+        // animazione finita (prima c'era solo questo commento, senza il controllo: Codex R20261210-160357-S2)
+        if (GetPropW(h, L"FluidWin.Nascosta")) return TRUE;
+        BOOL nascosta = FALSE;
+        if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &nascosta, sizeof(nascosta))) && nascosta) return TRUE;
+        c->coperta = true;
+        GetClassNameW(h, c->classe, 64);
+        return FALSE;
+    }
+    bool cercaApp(std::wstring* classe = nullptr) const {
+        const int cx = (schermo.left + schermo.right) / 2, sx = (int)std::round(120 * dpi), h = (int)std::round(30 * dpi);
+        CercaCoperta c{basso ? RECT{cx - sx, schermo.bottom - h, cx + sx, schermo.bottom} : RECT{cx - sx, schermo.top, cx + sx, schermo.top + h}, false, L""};
+        EnumWindows(cercaCoperta, (LPARAM)&c);
+        if (classe) *classe = c.classe;
+        return c.coperta;
+    }
+    // compatto per la scena s: solo col notch fisso, a riposo e senza il mouse sopra
+    bool compatto(int s) const { return abilitato && coperta && modoAtt == NORMALE && aRiposo(s) && !sopraVale(); }
+
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
     // notifica non deve lasciare aperta la musica quando la notifica finisce
     bool sopraVale() const { return sopra && abilitato; }
@@ -281,13 +358,16 @@ private:
         if (si == visibile) return;
         visibile = si;
         if (si) {
-            KillTimer(fin, 2); SetTimer(fin, 2, 50, nullptr);   // mouse, musica, scadenze
+            periodoControllo = 0; giroCoperta = 4;   // (app sotto il notch: si guarda al primo giro)
+            impostaTimerControllo(abilitato ? 50 : 250);   // mouse, musica, scadenze (lento se a scomparsa a riposo)
             sincronizzaSegni();   // (cambiati mentre era nascosto: controlla non girava)
             bersagli(true); ridisegna();
             ShowWindow(fin, SW_SHOWNOACTIVATE);
             SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            fgCima = GetForegroundWindow(); giuCima = abilitato;
         } else {
-            KillTimer(fin, 2); vetro::fermaBattito(fin, 1); animando = false;
+            KillTimer(fin, 2); periodoControllo = 0; giuCima = false;
+            vetro::fermaBattito(fin, 1); animando = false;
             sopra = false; attesa = 0; cliccabile(false);
             finisciNotifica(); fineVolume = 0; fineAvviso = 0;
             ShowWindow(fin, SW_HIDE);
@@ -311,6 +391,10 @@ private:
 
     int scenaVoluta() const {
         const double t = adesso();
+        // Mentre si trascina fuori un oggetto lo scaffale resta com'era, prima di tutto: un volume o una notifica in
+        // quel momento restringevano il notch, e la zona rimasta vuota (alfa zero) lasciava passare il file alla finestra
+        // sotto (R20261128-185858-S1). Aspettano la fine: la notifica conta il suo tempo solo mentre si vede
+        if (trascinoMio) return SCAFFALE;
         if (t < fineVolume) return VOLUME;
         if (t < fineAvviso) return AVVISO;
         if (comodita::timerSuona()) return SUONA;
@@ -398,11 +482,15 @@ private:
         if (s != scena) { scenaPrima = scena; scena = s; tScena = adesso(); }
         float w, h, R; misura(scena, w, h, R);
         mw.obj = w; mh.obj = h; mr.obj = R;
-        my.obj = via ? h + std::round(8 * dpi) : 0;   // (anche i raccordi, alti 6 px)
+        my.obj = via ? h + std::round(8 * dpi) : compatto(scena) ? std::max(0.0f, h - std::round(FILO * dpi)) : 0;   // (anche i raccordi, alti 6 px)
+        // notch fisso (sale a filo e ridiscende sopra le app): un poco piu' lento e senza rimbalzo, chiesto dall'utente;
+        // a scomparsa resta la molla di sempre
+        my.k = abilitato ? 180 : 320; my.z = abilitato ? 0.95 : 0.76;
         distensione.obj = via && bordo() != CLASSICO ? 100.0 : 0.0;
         if (subito || scatto || !visibile || mw.x == 0) {
             mw.x = w; mh.x = h; mr.x = R; mw.v = mh.v = mr.v = 0; scenaPrima = scena;
             my.x = my.obj; my.v = 0;
+            testoVis = testoVoluto();
             distensione.x = distensione.obj; distensione.v = 0;
             return;
         }
@@ -410,7 +498,9 @@ private:
     }
 
     void anima() {
-        if (!visibile || animando) return;
+        if (!visibile) return;
+        impostaTimerControllo(50);
+        if (animando) return;
         animando = true; tPrec = adesso();
         vetro::battito(fin, 1);
     }
@@ -420,6 +510,10 @@ private:
         tPrec = t;
         bool ancora = false;
         for (Molla* m : {&mw, &mh, &mr, &my}) ancora |= m->passo(dt);
+        {   // contenuti del notch fisso in movimento: via in 0,12 s, di nuovo in 0,22 s (vedi testoVis)
+            const float v = testoVoluto();
+            if (testoVis != v) { testoVis = v < testoVis ? std::max(v, testoVis - (float)(dt / 0.12)) : std::min(v, testoVis + (float)(dt / 0.22)); ancora = true; }
+        }
         // Usa la stessa scala in pixel delle altre molle, anche per la soglia di arresto.
         ancora |= distensione.passo(dt);
         if (std::fabs(livelloVis - livello) > 0.002f) { livelloVis += (livello - livelloVis) * (float)std::min(1.0, dt * 18); ancora = true; }
@@ -483,14 +577,43 @@ private:
         if (sensori::Sensori::io().versione != versioneSensori) { versioneSensori = sensori::Sensori::io().versione; ridisegnare = true; bersagli(); anima(); }
         // lunetta (non disturbare) e tazzina (tieni sveglio)
         if (sincronizzaSegni()) { bersagli(); anima(); }
-        // mouse
-        POINT p; GetCursorPos(&p);
         RECT c = corpo();
+        const bool giu = c.bottom > c.top + 2;
+        const bool tasti = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
+        // Notch "a scomparsa" tutto rientrato sopra il bordo e senza eventi ne' tasti premuti: niente sondaggio del
+        // cursore ne' SetWindowPos, e il timer scende a 250 ms (basta per aggiornare musicaOra del dock e sveglia timer)
+        if (!abilitato && !giu && !animando && !tasti && !sondaFile && !trascinoMio && !notificaAttiva &&
+            t >= fineVolume && t >= fineAvviso && aRiposo(scena) && aRiposo(scenaVoluta())) {
+            if (sopra || attesa || pulsanteSopra != -1 || sopraX || mouseDentro) {
+                sopra = false; attesa = 0; pulsanteSopra = -1; sopraX = false; mouseDentro = false;
+            }
+            cliccabile(false);
+            giuCima = false;
+            impostaTimerControllo(250);
+            return;
+        }
+        impostaTimerControllo(50);
+        // c'e' un'app sotto il notch? (notch compatto, vedi coperta)
+        if (abilitato && modoAtt == NORMALE && ++giroCoperta >= 5) {
+            giroCoperta = 0;
+            std::wstring cl;
+            const bool trovata = cercaApp(&cl);
+            // si fa compatto solo se l'app c'e' ancora al giro dopo (finestra gia' ingrandita e ferma); torna intero subito
+            sottoDaGiri = trovata ? sottoDaGiri + 1 : 0;
+            const bool cp = trovata && (coperta || sottoDaGiri >= 2);
+            if (cp != coperta) {
+                coperta = cp;
+                if (registro) { char b[160]; snprintf(b, sizeof b, cp ? "notch: app sotto (%ls), compatto" : "notch: niente sotto, intero%ls", cl.c_str()); registro(b); }
+                bersagli();
+                c = corpo();
+            }
+        }
+        // mouse
+        POINT p{}; GetCursorPos(&p);
         const int m = (int)(4 * dpi);
         RECT largo = {c.left - m, c.top, c.right + m, c.bottom + m};
         if (basso) largo = {c.left - m, c.top - m, c.right + m, c.bottom};   // (in basso si allarga verso l'alto)
-        const bool dentro = c.bottom > c.top + 2 && PtInRect(&largo, p) != FALSE;   // (salito sopra il bordo: mai)
-        const bool tasti = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+        const bool dentro = giu && PtInRect(&largo, p) != FALSE;   // (salito sopra il bordo: mai)
         // col mouse fermo sopra per un attimo (senza tasti: non mentre si trascina una finestra) si apre
         if (!sopra) {
             attesa = dentro && !tasti ? attesa + 1 : 0;
@@ -513,19 +636,31 @@ private:
         // con il tasto premuto e il mouse sul notch (un file trascinato da Esplora file) il notch si fa trovare dal
         // trascinamento: trasparente al mouse, Windows non glielo darebbe mai
         // (a scomparsa, salito sopra il bordo: mai cliccabile, la cima dello schermo resta alle finestre)
-        const bool giu = c.bottom > c.top + 2;
         const RECT zona = zonaFile();
         const bool vicino = !abilitato && modoAtt == NORMALE && tasti && PtInRect(&zona, p);
         if (vicino != sondaFile) { sondaFile = vicino; ridisegnare = true; }
-        cliccabile(modoAtt == NORMALE && (vicino || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
+        // Mentre si trascina fuori un oggetto dello scaffale il notch resta un bersaglio: riportato sul notch, il file
+        // lo trova e il rilascio finisce subito. Prima, col notch acceso, uscito il mouse lo scaffale si chiudeva e il
+        // notch tornava trasparente: il file andava alla finestra sotto, che l'utente non vede, e FluidWin restava
+        // fermo dentro DoDragDrop per tutto il suo Drop (8 s con un bersaglio lento di prova, senza fine con un dialogo)
+        cliccabile(modoAtt == NORMALE && (vicino || trascinoMio || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
         const int prima = scena;
         bersagli();
         if (scena != prima) ridisegnare = false;   // ci pensa l'animazione
         if (ridisegnare && !animando) ridisegna();
         // le barrette della musica si muovono: si ridisegna solo il loro rettangolino (tutto il notch costava ~3% di CPU)
         else if (brano.suona && (scena == MUSICA || scena == APERTO) && !animando && salita() < 0.5) ridisegnaBarrette();
-        // ogni 2 s di nuovo in cima (un'app sempre in primo piano aperta dopo poteva coprirlo)
-        if (GetTickCount64() - tCima > 2000) { tCima = GetTickCount64(); SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        // ogni 2 s di nuovo in cima solo se il notch e' in vista ed e' cambiata la finestra in primo piano (o e' appena sceso)
+        const bool inVista = giu || sondaFile || trascinoMio;
+        if (inVista && GetTickCount64() - tCima > 2000) {
+            tCima = GetTickCount64();
+            const HWND fg = GetForegroundWindow();
+            if (!giuCima || fg != fgCima) {
+                fgCima = fg;
+                SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        giuCima = inVista;
     }
 
     // ---- disposizione dei contenuti (coordinate della finestra) ----
@@ -800,9 +935,10 @@ private:
                     // dissolvenze addolcite (smoothstep): prima erano lineari, e quella in uscita durava 0,12 s
                     auto morbida = [](double k) { k = std::clamp(k, 0.0, 1.0); return (float)(k * k * (3 - 2 * k)); };
                     const float a = 1 - morbida(t / 0.16);
-                    if (a > 0 && (abilitato || !aRiposo(scenaPrima))) contenuto(scenaPrima, a);
-                    contenuto(scena, morbida((t - 0.06) / 0.24));
-                } else contenuto(scena, 1);
+                    const float tv = morbida(testoVis);
+                    if (a > 0 && (abilitato || !aRiposo(scenaPrima))) contenuto(scenaPrima, a * tv);
+                    contenuto(scena, morbida((t - 0.06) / 0.24) * tv);
+                } else contenuto(scena, testoVis >= 1 ? 1.0f : (float)(testoVis * testoVis * (3 - 2 * testoVis)));
                 rt->PopLayer();
                 strato->Release();
             }
@@ -910,7 +1046,7 @@ private:
                 else if (simboloAvviso == sensori::S_CUFFIE) cuffie(cx, cy, a);
                 else puntina(cx, cy, a, avvisoAcceso);
                 const float xt = x0 + (AV_SIMBOLO + AV_SPAZIO) * d;
-                scrivi(testoAvviso, fPiccolo, {xt, 0, std::min(xt + tw + 4 * d, L + w - AV_MARGINE * d / 2), h}, a);
+                scrivi(testi::latino(testoAvviso), fPiccolo, {xt, 0, std::min(xt + tw + 4 * d, L + w - AV_MARGINE * d / 2), h}, a);
                 break;
             }
             case MUSICA: {
@@ -1155,58 +1291,138 @@ private:
         return -1;
     }
 
-    // trascina fuori un oggetto (o tutti): un trascinamento vero di Windows con i file della shell
-    void trascinaFuori(int i) {
-        tracciaScaffale("uscita: preparazione");
-        std::vector<size_t> quali;
-        if (i == TUTTI) for (size_t k = 0; k < scaffale.size(); k++) quali.push_back(k);
-        else if (i >= 0 && i < (int)scaffale.size()) quali.push_back(i);
-        else return;
+    // ---- trascinamento fuori ----
+    // DoDragDrop chiama il Drop dell'app dove si rilascia, fra processi e senza limite di tempo. Nel thread principale
+    // un'app lenta fermava FluidWin per tutto quel tempo (3 s con un bersaglio di prova lento, voce 198), un'app con un
+    // dialogo per sempre. Ora il trascinamento gira in un thread suo, che vive solo finche' si trascina: riceve i
+    // percorsi (gli oggetti COM nascono e muoiono li'), manda le righe del registro e l'esito con un messaggio, e il
+    // thread principale intanto disegna e risponde come sempre
+    static constexpr UINT WM_USCITA_FINE = WM_APP + 41, WM_USCITA_TRACCIA = WM_APP + 42;
+    struct Uscita { HWND fin = nullptr; DWORD threadUi = 0; std::vector<std::wstring> percorsi; HRESULT r = E_FAIL; DWORD effetto = DROPEFFECT_NONE; bool senzaIngresso = false; };
+    double inizioUscita = 0;   // quando e' partito il trascinamento (il volume arrivato intanto si mostra alla fine)
+
+    // una riga del registro dal thread del trascinamento: la scrive il thread principale (logf non ha un lucchetto).
+    // Viaggia il numero della fase, non un puntatore: un altro programma puo' postare lo stesso messaggio, e il numero
+    // si controlla
+    enum FaseUscita { F_RISOLTI, F_ELENCO, F_DATI, F_ENTRA, F_RILASCIO, F_ANNULLA, F_SENZA, F_QUANTE };
+    static constexpr const char* FASI_USCITA[F_QUANTE] = {"uscita: percorsi risolti", "uscita: creazione elenco Shell", "uscita: oggetto dati Shell",
+                                                          "uscita: entra DoDragDrop", "OLE: rilascio", "OLE: annullamento",
+                                                          "uscita: ingresso non condiviso, trascinamento nel thread principale"};
+    static void tracciaDa(HWND fin, FaseUscita fase, unsigned long esito = 0) {
+        if (registroScaffale) PostMessageW(fin, WM_USCITA_TRACCIA, (WPARAM)fase, (LPARAM)esito);
+    }
+
+    struct Fonte : IDropSource {
+        HWND fin = nullptr;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { if (r == IID_IUnknown || r == IID_IDropSource) { *p = this; return S_OK; } *p = nullptr; return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD k) override {
+            // (solo lo stato di OLE: il thread lo condivide con quello principale, vedi eseguiUscita. Il tasto fisico,
+            // GetAsyncKeyState, non serve e sbaglierebbe: da' 0 anche con una finestra da amministratore in primo piano,
+            // e il file partiva col tasto ancora premuto, R20261128-185858-S2 e R20261128-190656)
+            if (esc || !(k & MK_LBUTTON)) tracciaDa(fin, esc ? F_ANNULLA : F_RILASCIO);
+            return esc ? DRAGDROP_S_CANCEL : !(k & MK_LBUTTON) ? DRAGDROP_S_DROP : S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+    };
+
+    // il trascinamento vero, con i file della shell (nel thread del trascinamento; nel principale solo se quello non parte)
+    static void eseguiUscita(Uscita& u) {
+        const HRESULT ole = OleInitialize(nullptr);
         std::vector<PIDLIST_ABSOLUTE> id;
-        for (size_t k : quali) { PIDLIST_ABSOLUTE p = nullptr; if (SUCCEEDED(SHParseDisplayName(scaffale[k].percorso.c_str(), nullptr, &p, 0, nullptr)) && p) id.push_back(p); }
+        for (const auto& s : u.percorsi) { PIDLIST_ABSOLUTE p = nullptr; if (SUCCEEDED(SHParseDisplayName(s.c_str(), nullptr, &p, 0, nullptr)) && p) id.push_back(p); }
         IShellItemArray* arr = nullptr; IDataObject* dati = nullptr;
-        tracciaScaffale("uscita: percorsi risolti", (unsigned long)id.size());
+        tracciaDa(u.fin, F_RISOLTI, (unsigned long)id.size());
         HRESULT hr = E_FAIL;
-        if (!id.empty() && id.size() == quali.size()) {
+        if (!id.empty() && id.size() == u.percorsi.size()) {
             hr = SHCreateShellItemArrayFromIDLists((UINT)id.size(), (PCIDLIST_ABSOLUTE_ARRAY)id.data(), &arr);
-            tracciaScaffale("uscita: creazione elenco Shell", (unsigned long)hr);
+            tracciaDa(u.fin, F_ELENCO, (unsigned long)hr);
             if (SUCCEEDED(hr) && arr) {
                 hr = arr->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dati));
-                tracciaScaffale("uscita: oggetto dati Shell", (unsigned long)hr);
+                tracciaDa(u.fin, F_DATI, (unsigned long)hr);
             }
         }
         if (SUCCEEDED(hr) && dati) {
-            trascinoMio = true;
-            DWORD effetto = DROPEFFECT_NONE;
-            tracciaScaffale("uscita: entra DoDragDrop");
-            const HRESULT r = DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effetto);
-            tracciaScaffale("uscita: ritorno DoDragDrop", (unsigned long)r);
-            tracciaScaffale("uscita: effetto", effetto);
-            trascinoMio = false;
-            if (r == DRAGDROP_S_DROP && effetto != DROPEFFECT_NONE) {   // arrivato: esce dallo scaffale (nel dubbio resta)
-                for (auto it = quali.rbegin(); it != quali.rend(); ++it) { if (scaffale[*it].b) scaffale[*it].b->Release(); scaffale.erase(scaffale.begin() + *it); }
-                // le voci che ora entrano fra le visibili prendono la miniatura qui, fuori dal disegno (fra BeginDraw ed
-                // EndDraw un provider lento fermava il notch, R20261121-123420-S4)
-                for (size_t i = 0; i < scaffale.size() && i < (size_t)MAX_VISTI; i++) if (!scaffale[i].provata) miniatura(scaffale[i]);
+            Fonte fonte; fonte.fin = u.fin;
+            // Stato dei tasti e cattura del mouse sono per thread: la pressione l'ha ricevuta il thread principale. Per
+            // la durata del trascinamento questo thread condivide il suo ingresso, come se fosse lui (poi si stacca)
+            const DWORD io = GetCurrentThreadId();
+            const bool altroThread = u.threadUi && u.threadUi != io;
+            const bool attaccato = altroThread && AttachThreadInput(io, u.threadUi, TRUE);
+            if (altroThread && !attaccato) {
+                // Senza l'ingresso condiviso OLE non vedrebbe il rilascio (il trascinamento restava aperto, provato):
+                // niente trascinamento qui, lo fa il thread principale come nella 1.4.0 (vedi fineUscita)
+                u.senzaIngresso = true;
+                tracciaDa(u.fin, F_SENZA);
+            } else {
+                tracciaDa(u.fin, F_ENTRA, attaccato ? 1 : 0);
+                u.r = DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &u.effetto);
+                if (attaccato) AttachThreadInput(io, u.threadUi, FALSE);
             }
             dati->Release();
         }
         if (arr) arr->Release();
         for (auto p : id) CoTaskMemFree(p);
+        if (SUCCEEDED(ole)) OleUninitialize();
+    }
+
+    static DWORD WINAPI threadUscita(LPVOID p) {
+        Uscita* u = (Uscita*)p;
+        eseguiUscita(*u);
+        // L'esito deve arrivare: fino ad allora trascinoMio tiene lo scaffale aperto. Coda piena o memoria finita per un
+        // momento: si riprova finche' la finestra c'e' (sparita: FluidWin si chiude), come threadSottofondo del dock
+        for (int i = 0; !consegna::posta(u->fin, WM_USCITA_FINE, 0, u); i++) {
+            if (!IsWindow(u->fin)) { delete u; break; }
+            Sleep(i < 10 ? 100 : 500);
+        }
+        return 0;
+    }
+
+    // trascina fuori un oggetto (o tutti)
+    void trascinaFuori(int i) {
+        if (trascinoMio) return;   // (uno alla volta)
+        tracciaScaffale("uscita: preparazione");
+        auto* u = new Uscita;
+        u->fin = fin; u->threadUi = GetCurrentThreadId();
+        if (i == TUTTI) for (const auto& o : scaffale) u->percorsi.push_back(o.percorso);
+        else if (i >= 0 && i < (int)scaffale.size()) u->percorsi.push_back(scaffale[i].percorso);
+        else { delete u; return; }
+        trascinoMio = true;   // lo scaffale resta aperto e bersaglio finche' non arriva l'esito (vedi cliccabile)
+        inizioUscita = adesso();
+        bersagli();
+        if (HANDLE t = CreateThread(nullptr, 0, threadUscita, u, 0, nullptr)) { CloseHandle(t); return; }
+        tracciaScaffale("uscita: thread non partito, trascinamento qui");
+        eseguiUscita(*u);
+        fineUscita(u);
+    }
+
+    // esito del trascinamento (thread principale): i file arrivati escono dallo scaffale, per percorso (nel dubbio
+    // restano)
+    void fineUscita(Uscita* u) {
+        // il thread non ha potuto condividere l'ingresso: il trascinamento si fa qui (il tasto e' ancora giu')
+        if (u->senzaIngresso) { u->senzaIngresso = false; u->threadUi = GetCurrentThreadId(); eseguiUscita(*u); }
+        tracciaScaffale("uscita: ritorno DoDragDrop", (unsigned long)u->r);
+        tracciaScaffale("uscita: effetto", u->effetto);
+        trascinoMio = false;
+        // un volume arrivato durante il trascinamento non si e' visto (lo scaffale ha la precedenza): si mostra ora per
+        // il suo tempo intero (R20261128-190656-S3)
+        if (fineVolume > inizioUscita) fineVolume = adesso() + 1.4;
+        if (u->r == DRAGDROP_S_DROP && u->effetto != DROPEFFECT_NONE) {
+            for (size_t k = scaffale.size(); k-- > 0;) {
+                const bool uscito = std::any_of(u->percorsi.begin(), u->percorsi.end(), [&](const std::wstring& p) { return !_wcsicmp(p.c_str(), scaffale[k].percorso.c_str()); });
+                if (!uscito) continue;
+                if (scaffale[k].b) scaffale[k].b->Release();
+                scaffale.erase(scaffale.begin() + (std::ptrdiff_t)k);
+            }
+            // le voci che ora entrano fra le visibili prendono la miniatura qui, fuori dal disegno (fra BeginDraw ed
+            // EndDraw un provider lento fermava il notch, R20261121-123420-S4)
+            for (size_t k = 0; k < scaffale.size() && k < (size_t)MAX_VISTI; k++) if (!scaffale[k].provata) miniatura(scaffale[k]);
+        }
+        delete u;
         bersagli(); ridisegna();
         tracciaScaffale("uscita: fine");
     }
-
-    struct Fonte : IDropSource {
-        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { if (r == IID_IUnknown || r == IID_IDropSource) { *p = this; return S_OK; } *p = nullptr; return E_NOINTERFACE; }
-        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-        ULONG STDMETHODCALLTYPE Release() override { return 1; }
-        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD k) override {
-            if (esc || !(k & MK_LBUTTON)) tracciaScaffale(esc ? "OLE: annullamento" : "OLE: rilascio");
-            return esc ? DRAGDROP_S_CANCEL : !(k & MK_LBUTTON) ? DRAGDROP_S_DROP : S_OK;
-        }
-        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
-    } fonte;
 
     // segno nel notch a riposo: un vassoio con il numero dei file
     void segnoScaffale(float cx, float cy, float a) {
@@ -1270,7 +1486,7 @@ private:
             if (i == MAX_VISTI - 1 && scaffale.size() > (size_t)MAX_VISTI) { wchar_t b[24]; swprintf(b, 24, L"+%d", (int)(scaffale.size() - MAX_VISTI + 1)); nome = b; }
             DWRITE_TEXT_ALIGNMENT al = fPiccolo->GetTextAlignment();
             fPiccolo->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            scrivi(nome, fPiccolo, {r.left + 2 * d, r.top + 40 * d, r.right - 2 * d, r.bottom}, 0.85f * a);
+            scrivi(testi::latino(nome), fPiccolo, {r.left + 2 * d, r.top + 40 * d, r.right - 2 * d, r.bottom}, 0.85f * a);
             fPiccolo->SetTextAlignment(al);
         }
     }
@@ -1351,8 +1567,8 @@ private:
             nota((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2, a);
         }
         const float tx = L + 100 * d, tr = L + w - 22 * d;
-        scrivi(brano.titolo.empty() ? std::wstring(testi::t(L"In riproduzione", L"Now playing")) : brano.titolo, fTitolo, {tx, 14 * d, tr - 22 * d, 34 * d}, a);
-        scrivi(brano.artista, fPiccolo, {tx, 34 * d, tr, 50 * d}, 0.62f * a);
+        scrivi(brano.titolo.empty() ? std::wstring(testi::t(L"In riproduzione", L"Now playing")) : testi::latino(brano.titolo), fTitolo, {tx, 14 * d, tr - 22 * d, 34 * d}, a);
+        scrivi(testi::latino(brano.artista), fPiccolo, {tx, 34 * d, tr, 50 * d}, 0.62f * a);
         barrette(tr - 13 * d, 24 * d, 13 * d, a);   // (stessa posizione di zonaBarrette)
         for (int i = 0; i < 3; i++) {
             const D2D1_POINT_2F c = centroTasto(i);
@@ -1461,9 +1677,9 @@ private:
             }
         }
         const float tx = ix + il + NOT_SPAZIO * d, tr = L + w - NOT_DESTRA * d;
-        scrivi(nApp.empty() ? std::wstring(testi::t(L"Notifica", L"Notification")) : nApp, fPiccolo, {tx, 12 * d, tr - 26 * d, 28 * d}, 0.6f * a);
-        scrivi(nTitolo, fTitolo, {tx, 28 * d, tr, 48 * d}, a);
-        scrivi(nTesto, fTesto, {tx, 48 * d, tr, 66 * d}, 0.8f * a);
+        scrivi(nApp.empty() ? std::wstring(testi::t(L"Notifica", L"Notification")) : testi::latino(nApp), fPiccolo, {tx, 12 * d, tr - 26 * d, 28 * d}, 0.6f * a);
+        scrivi(testi::latino(nTitolo), fTitolo, {tx, 28 * d, tr, 48 * d}, a);
+        scrivi(testi::latino(nTesto), fTesto, {tx, 48 * d, tr, 66 * d}, 0.8f * a);
         if (mouseDentro) {   // la x per toglierla, solo col mouse sopra
             const float cx = L + w - 24 * d, cy = 20 * d;
             colore(1, 1, 1, (sopraX ? 0.26f : 0.13f) * a);
@@ -1492,6 +1708,9 @@ private:
                 return 0;
             case WM_LBUTTONUP: if (n) { const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1; if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena)); } return 0;
             case WM_CLOSE: return 0;
+            // dal thread del trascinamento fuori: una riga del registro, poi l'esito (solo se consegnato davvero)
+            case WM_USCITA_TRACCIA: if (w < F_QUANTE) tracciaScaffale(FASI_USCITA[w], (unsigned long)l); return 0;
+            case WM_USCITA_FINE: if (n && consegna::riprendi(h, m, (const void*)l)) n->fineUscita((Uscita*)l); return 0;
         }
         return DefWindowProcW(h, m, w, l);
     }

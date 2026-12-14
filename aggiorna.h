@@ -414,10 +414,13 @@ public:
         if (GetMonitorInfoW(mon, &mi)) lav = mi.rcWork;
         w = (int)std::lround(380 * d); h = (int)std::lround(128 * d);
         x0 = lav.right - w - (int)std::lround(16 * d); y0 = lav.top + (int)std::lround(16 * d);
+        // La scala puo' cambiare tra due avvisi: i formati conservano la misura in pixel precedente.
+        if (fDpi != d) for (auto** f : {&fTitolo, &fTesto, &fTasto}) if (*f) { (*f)->Release(); *f = nullptr; }
         if (!fTitolo) {
             fTitolo = fin.formato(14.5f * d, DWRITE_FONT_WEIGHT_SEMI_BOLD);
             fTesto = fin.formato(12 * d);
             fTasto = fin.formato(12.5f * d, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
+            fDpi = d;
         }
         tIn = tStato = tPrec = adesso(); kIn = 0; kStato = 1;
         posa();
@@ -464,6 +467,7 @@ public:
 private:
     vetro::Finestra fin;
     IDWriteTextFormat *fTitolo = nullptr, *fTesto = nullptr, *fTasto = nullptr;
+    float fDpi = 0;
     Versione v; std::wstring ora, perche;
     Stato stato = PRONTO;
     int w = 0, h = 0, x0 = 0, y0 = 0;

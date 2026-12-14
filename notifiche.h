@@ -13,6 +13,7 @@
 #include <inspectable.h>
 #include <string>
 #include <vector>
+#include <unordered_map>
 #include <algorithm>
 
 namespace notifiche {
@@ -47,7 +48,7 @@ public:
     // Rilascia l'oggetto di Windows. Va chiamata dal thread che l'ha usato, prima di RoUninitialize (audit
     // FW-AUDIT-011: prima non si rilasciava mai, un riferimento perso a ogni lettura avviata). Volutamente non nel
     // distruttore: due Lettore sono globali e si distruggerebbero all'uscita, forse dopo la chiusura di COM
-    void chiudi() { if (ascolta) { rilascia(ascolta); ascolta = nullptr; } provato = false; }
+    void chiudi() { if (ascolta) { rilascia(ascolta); ascolta = nullptr; } provato = false; copie.clear(); }
 
     // false = accesso non concesso o lettura non riuscita. *tutte (se dato): false se qualche elemento non si e' letto
     // (la lista ha solo quelli leggibili)
@@ -80,40 +81,52 @@ public:
         if (!completa) n = 0;
         // tutte (fino a 500): il limite di 50 serviva al disegno, ma troncava anche i numeri sulle icone e "Cancella
         // tutto" (R20261121-002056-S10). Chi disegna mostra le prime (le piu' recenti, dopo l'ordinamento qui sotto)
+        // Una notifica gia' letta si prende dalla copia (gia' letta = stesso ID: Windows non riusa gli ID e il contenuto
+        // di una notifica non cambia; un'app che la aggiorna ne crea una nuova). Prima ogni lettura, ogni 1,5 s, rileggeva
+        // app, nome e testi di tutte: una decina di chiamate al servizio delle notifiche ciascuna, e il costo cresceva con
+        // il numero di notifiche nel centro (misura del 29/11: questo thread consumava ~20 volte di piu')
+        std::vector<UINT32> viste;
         for (UINT32 i = 0; i < n && i < 500; i++) {
             void* un = nullptr;
             if (FAILED(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32, void**)>(vista, 6)(vista, i, &un)) || !un) { completa = false; continue; }
             Notifica x;
             if (FAILED(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32*)>(un, 8)(un, &x.id))) { rilascia(un); completa = false; continue; }
-            metodo<HRESULT (STDMETHODCALLTYPE*)(void*, INT64*)>(un, 9)(un, &x.quando);
+            viste.push_back(x.id);
+            if (auto c = copie.find(x.id); c != copie.end()) { rilascia(un); out.push_back(c->second); continue; }
+            // nella copia va solo una lettura riuscita in tutto: con un errore di un attimo (dati mancanti) la notifica
+            // si rilegge al giro dopo, come prima della copia (R20261129-175809-S1). Un oggetto assente con S_OK conta
+            // come errore, tranne il binding ToastGeneric, che una notifica puo' non avere
+            bool intera = true;
+            auto ok = [&](HRESULT hr, void* const* o = nullptr) { if (FAILED(hr) || (o && !*o)) { intera = false; return false; } return true; };
+            ok(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, INT64*)>(un, 9)(un, &x.quando));
             void* app = nullptr;
-            if (SUCCEEDED(metodo<FnPtr>(un, 7)(un, &app)) && app) {
+            if (ok(metodo<FnPtr>(un, 7)(un, &app), &app)) {
                 HSTRING s = nullptr;
-                if (SUCCEEDED(metodo<FnStr>(app, 7)(app, &s))) x.aumid = testoDa(s);
+                if (ok(metodo<FnStr>(app, 7)(app, &s))) x.aumid = testoDa(s);
                 void* di = nullptr;
-                if (SUCCEEDED(metodo<FnPtr>(app, 8)(app, &di)) && di) {
-                    HSTRING d = nullptr; if (SUCCEEDED(metodo<FnStr>(di, 6)(di, &d))) x.app = testoDa(d);
+                if (ok(metodo<FnPtr>(app, 8)(app, &di), &di)) {
+                    HSTRING d = nullptr; if (ok(metodo<FnStr>(di, 6)(di, &d))) x.app = testoDa(d);
                     rilascia(di);
                 }
                 rilascia(app);
             }
             void* no = nullptr;
-            if (SUCCEEDED(metodo<FnPtr>(un, 6)(un, &no)) && no) {
+            if (ok(metodo<FnPtr>(un, 6)(un, &no), &no)) {
                 void* vis = nullptr;
-                if (SUCCEEDED(metodo<FnPtr>(no, 8)(no, &vis)) && vis) {
+                if (ok(metodo<FnPtr>(no, 8)(no, &vis), &vis)) {
                     HSTRING tg = nullptr; WindowsCreateString(L"ToastGeneric", 12, &tg);
                     void* bind = nullptr;
-                    metodo<HRESULT (STDMETHODCALLTYPE*)(void*, HSTRING, void**)>(vis, 9)(vis, tg, &bind);
+                    ok(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, HSTRING, void**)>(vis, 9)(vis, tg, &bind));
                     WindowsDeleteString(tg);
                     if (bind) {
                         void* testi = nullptr;
-                        if (SUCCEEDED(metodo<FnPtr>(bind, 11)(bind, &testi)) && testi) {
-                            UINT32 k = 0; metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32*)>(testi, 7)(testi, &k);
+                        if (ok(metodo<FnPtr>(bind, 11)(bind, &testi), &testi)) {
+                            UINT32 k = 0; ok(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32*)>(testi, 7)(testi, &k));
                             for (UINT32 j = 0; j < k; j++) {
                                 void* el = nullptr;
-                                if (FAILED(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32, void**)>(testi, 6)(testi, j, &el)) || !el) continue;
+                                if (!ok(metodo<HRESULT (STDMETHODCALLTYPE*)(void*, UINT32, void**)>(testi, 6)(testi, j, &el), &el)) continue;
                                 HSTRING t = nullptr;
-                                if (SUCCEEDED(metodo<FnStr>(el, 6)(el, &t))) {
+                                if (ok(metodo<FnStr>(el, 6)(el, &t))) {
                                     std::wstring s = testoDa(t);
                                     if (j == 0) x.titolo = s;
                                     else if (!s.empty()) x.testo += (x.testo.empty() ? L"" : L" ") + s;
@@ -131,9 +144,17 @@ public:
             rilascia(un);
             for (auto& c : x.titolo) if (c == L'\n' || c == L'\r') c = L' ';
             for (auto& c : x.testo) if (c == L'\n' || c == L'\r') c = L' ';
+            if (intera) copie[x.id] = x;
             out.push_back(std::move(x));
         }
         rilascia(vista);
+        // copie di notifiche non piu' presenti: via quando la lista e' completa (in una parziale un'assente puo' esserci
+        // ancora); un limite comunque, se le letture restassero parziali
+        if (completa && n <= 500) {
+            std::sort(viste.begin(), viste.end());
+            std::erase_if(copie, [&](const auto& c) { return !std::binary_search(viste.begin(), viste.end(), c.first); });
+        }
+        else if (copie.size() > 1000) copie.clear();
         if (tutte) *tutte = completa && n <= 500;   // (oltre 500 la lista e' tagliata: non e' completa)
         std::sort(out.begin(), out.end(), [](const Notifica& a, const Notifica& b) { return a.quando > b.quando; });
         return true;
@@ -149,6 +170,7 @@ public:
 
 private:
     void* ascolta = nullptr;   // IUserNotificationListener
+    std::unordered_map<UINT32, Notifica> copie;   // notifiche gia' lette, per ID (vedi leggi)
     bool provato = false;
     ULONGLONG tProva = 0;
 

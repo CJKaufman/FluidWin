@@ -1,26 +1,41 @@
-**English** | [Türkçe](docs/README.tr.md)
+[![Listed on RemadeByAI](https://remadebyai.com/assets/badge/listed-dark.svg)](https://remadebyai.com/apps/fluidwin/)
+
+<details>
+<summary>Choose language</summary>
+
+**English** · [Italiano](docs/README.it.md) · [Español](docs/README.es.md) · [Français](docs/README.fr.md) · [Deutsch](docs/README.de.md) · [Português (Brasil)](docs/README.pt-BR.md) · [العربية](docs/README.ar.md) · [Türkçe](docs/README.tr.md)
+
+</details>
 
 # FluidWin
 
-**Windows, redesigned from scratch. By one person, for the love of it.**
+## FluidWin 2.0.0: the official launch
 
-FluidWin is my small personal project. One day I wondered what Windows would feel like if it were softer, more
-alive and more pleasant to use. So I started redesigning it, one piece at a time.
+**1.6.x is the last 1.x release series. Fixes and maintenance updates will still come out, but there won’t be a 1.7, 1.8, or 1.9.** Instead of shipping a new minor version every week, I’m bringing the features, broader support, and performance improvements planned for those releases together in **FluidWin 2.0.0**, which I’m aiming to release in the next few weeks.
 
-It is an app that sits on top of Windows 11 and changes how it looks and feels. When you close it, Windows goes back
-exactly to how it was.
+**This is the most important release in FluidWin’s history.** It’s the official launch of the product I’ve been building toward: a complete Windows desktop experience, designed as a whole. My goal for 2.0 is to bring FluidWin to a much wider audience and make it a real contender alongside the bigger names in Windows desktop customization. That’s the bar I’ve set for myself.
+
+Thank you to everyone who’s tried FluidWin, reported a bug, contributed, or told someone else about it. You’ve helped take it further than I ever could on my own.
+
+**Let’s reach for the stars. ✨**
+
+---
+
+**Windows 11, made more fluid.**
+
+FluidWin is a free, open-source desktop layer that reimagines how you launch apps, manage windows, and interact with Windows 11. Quit it and your original taskbar comes back.
+
+**[↓ Download for Windows 11](../../releases/latest)**
+
+Portable · No admin rights · No changes to Windows system files
+
+[How to try it](#how-to-try-it) · [How to quit](#how-to-close-it) · [What's new in 1.6.1](#whats-new-in-161)
 
 <p align="center">
   <img src="docs/gif/genio.gif" width="560" alt="A window minimizing into the dock and coming back out">
 </p>
 
-## What's next
-
-- **1.5.0 will bring no new features.** It will be entirely about going very deep into FluidWin to fix as many bugs
-  as possible, to make it as light and fast as possible on every kind of PC, including less powerful ones, and to make
-  it rock-solid and efficient.
-- **1.6.0 will bring in the pull requests that @CJKaufman has sent**, such as the games launcher, the widgets tab and
-  the clipboard flyout, once 1.5.0 has made the ground solid.
+**By one person, for the love of it.** I wanted Windows to feel softer, more alive, and more pleasant to use, so I started redesigning it one piece at a time.
 
 ## What it does
 
@@ -131,123 +146,18 @@ language (eight of them), the shape of the corners, how the dock glass looks, an
 
 ...and a lot more.
 
-## What's new in 1.4.0
+## What's new in 1.6.1
 
-The dock is now one piece of glass that grows into everything else.
+Fixes for two screens with different refresh rates and for low-power laptops.
 
-- **New dock glass:** the dock blurs and tints what is behind it, like real glass. Blur, tint, saturation and edge
-  light can be adjusted in Settings > Dock.
-- **The control center and the launcher grow out of the dock:** press the control center icon or the Windows key and
-  the dock glass stretches into the panel, then shrinks back when you close it.
-- **Settings inside the control center:** the FluidWin tile opens the settings right in the panel, with larger text
-  and controls.
-- **Move the dock by dragging it:** hold Alt and drag the dock to the bottom, top, left or right edge of the screen.
-- **Dock on the left or right:** the control center and the settings fill the whole height of the dock, with larger
-  controls and even spacing.
-- **Open windows are shown with small lines** under each icon (one line per window, up to three), always inside the
-  glass.
-- **Brightness for laptop screens** in the control center, and an **Energy saver** button that switches it directly.
-- **Time and date in the dock** fade in and out smoothly when you turn them on or off.
-- Settings are tidier: nothing is cut off any more (languages, corners, minimize style, long descriptions), and the
-  settings icon is easier to read.
-- **Turkish:** FluidWin now speaks eight languages, with a Turkish README too (#30).
-- **Pinned apps:** apps you uninstalled no longer stay in the dock, Store apps pinned in Windows can be hidden, and
-  Windows Settings shows up with its own name and icon and can be added to the dock (#33, PR #37 by @CJKaufman).
-- **Notifications in the hidden notch** are as wide as their text, with a cleaner shape, and apps without an icon show
-  their initial instead of an empty square (#40).
-
-## What's new in 1.3.1
-
-A quick fix release.
-
-- **Pinned apps match the Windows taskbar:** apps from the Microsoft Store (WhatsApp, Outlook...) now show up, and
-  there are no more blank icons or duplicate icons (for example Discord after an update).
-- **Full-screen apps:** the dock now comes back when you move the mouse to the screen edge (games are unchanged).
-- **Volume in the hidden notch:** smaller and tidier.
-
-## What's new in 1.3.0
-
-The biggest FluidWin update so far: new features, a lot of what you asked for in the Issues, and the most thorough
-review the code has ever had.
-
-- **Seven languages:** Italian, English, Spanish, French, German, Portuguese and Arabic (read from right to left).
-- **Dock:** live window previews, app commands (jump lists) in the right-click menu, drag to reorder icons, hide apps,
-  show the desktop, and a choice of position (bottom, top, left or right).
-- **Launcher and search:** files and folders from the Windows search index.
-- **Control center:** choose a Wi-Fi network, non-Gregorian calendars, weather city, news source and °C/°F.
-- **Notch:** can stay hidden until it has something to show; click the music to jump to the app that is playing;
-  animated edges; microphone and camera dots right after the date.
-- **New animations:** a smoother maximize and a new "drop into the dock" minimize.
-- **Look:** rounded, slightly rounded or square corners; FluidWin's own wallpapers; a new logo.
-- **Quick exit and emergency exit** (Ctrl+Alt+Shift+F12).
-- **Option to leave the Win key to Windows** (for those who use another launcher), and support for more cursor packs.
-- **A full code review:** every file was read again by an independent reviewer. More than 150 problems were found and
-  fixed, most of them rare: crashes, hangs, cases where Windows could be left in the wrong state, and many small
-  glitches. Restoring Windows after a crash or a forced close is now safer than ever.
-
-## What's new in 1.2.3
-
-- **Snapping:** FluidWin now snaps windows itself, with animations. Drag a window to an edge or a corner, use
-  Win+Left/Right, or pick a layout from the maximize button or with **Win+Z** (see above). Maximized windows can be
-  dragged away from the title bar, and the content no longer stretches while a window changes size.
-- **Updates:** FluidWin tells you when a new version is out and can download and install it with one click (see
-  **Updates** below).
-- **Right-click menu:** it follows the mouse smoothly, submenus open reliably, and **Rename** and **Share** work.
-- The close animation plays for every window, also for apps that draw their own buttons and for Windows Settings;
-  the dock stays up until a minimizing window has gone into it.
-- The settings window opens with its animation however you open it.
-- Softer, smoother animations for the notch.
-- With more than one screen, the dock works on every screen without restarting FluidWin and without bringing back
-  the Windows taskbar.
-
-## What's new in 1.2.2
-
-- **Maximize and restore animate the same way for every app**, with the maximize button, a double-click on the title
-  bar or Win+Up/Win+Down, and without the flicker at the start (also with Windows Settings, File Explorer, Discord and
-  apps that draw their own title bar buttons).
-- **Custom cursors:** a new Cursor section in the settings (see above).
-- **Battery** in the control center and in the notch notice, for laptops.
-- The jelly effect starts reliably even right after another animation; clicks during an animation no longer reach the
-  window behind.
-- The clock in the dock adapts to the space; Store apps open faster from the dock.
-- Fixed a rare crash at the end of an animation.
-- Fixed the genie effect for apps whose minimize button is drawn by the app or answers like a title bar (Free
-  Download Manager, Discord); "Close" in the dock closes like the Windows taskbar does.
-
-## What's new in 1.2.1
-
-A release focused on fixes and on the feedback received after 1.2.0.
-
-- **Dock:** a dot for each open window (up to three) and the list of windows in the right-click menu; apps with
-  untitled windows (and Discord, File Explorer, Teams, updated Store apps) are recognized as already open instead of
-  starting again or showing two icons.
-- **New Dock section in the settings:** auto-hide on or off, keep maximized windows above the dock, icon size, space
-  between icons, opacity and color. The notch can be turned off, and the time and date can be shown in the dock.
-- **Settings are easier to find:** right-click an empty spot of the dock (or the launcher or control center icon).
-- **Alt+Tab:** the overview follows the Tab order, and the chosen window comes forward as soon as you release Alt.
-- **The notch hides during full-screen videos** (and presentations), as it already did with games.
-- **Start with Windows** option.
-- **Lighter:** less memory and less work at start-up (the app list and its icons load only when you open the
-  launcher), and the notifications panel opens at once.
-- **Right-click menu:** a new right-click replaces the open menu; faster in folders with many files; scrolls when it
-  is too long.
-- **Safer restore:** if FluidWin is closed from Task Manager (even with "End process tree"), the Windows taskbar and
-  your windows go back to normal. An app that stops responding no longer freezes FluidWin, and many rare cases where a
-  window could stay transparent or "always on top" are fixed.
-- Many smaller fixes found by an independent code review.
-
-## What's new in 1.2.0
-
-- The notch comes alive: volume, notifications, music, timer, shelf, microphone and camera dots.
-- Volume mixer and clipboard history in the control center.
-- Keep awake, silent mode for a set time, and a microphone switch.
-- Notification badges, Downloads stack and Recycle Bin in the dock.
-- A new right-click menu for the desktop and File Explorer.
-- **Ctrl+Win+T** keeps any window always on top.
-- Uninstall apps directly from the launcher.
-- A clearer settings window, with a diagnostics report for bug reports.
-- Better support for more than one screen and for screens with different scaling.
-- **Alt+Tab** now opens the overview and **Win+Tab** the search (before it was the other way around).
+- **Two screens, smoother:** animations, the dock and the search wave now follow the refresh rate of the screen they
+  are on, so a 75 Hz monitor next to a 165 Hz laptop no longer stutters. A window minimizing from one screen to the
+  dock on the other keeps the pace of the screen it is crossing.
+- **Capsules and Island menus on small screens:** on laptops with a high scale the right-click menus fell back to the
+  Droplet look. Now they keep the style you picked, and join into one piece only if the expanded menu doesn't fit.
+- **Snappier menus:** the mouse no longer lags for up to a second while a glass menu opens.
+- **Lighter glass windows:** search, control center and settings no longer wait for the screen on every redraw.
+- **Newly installed apps** show up in search and in the app list without restarting FluidWin.
 
 ## Keyboard shortcuts
 
@@ -334,6 +244,10 @@ The source code is public, so anyone can inspect how FluidWin works and judge th
 
 It's all here, in C++. To build it you need [MSYS2](https://www.msys2.org) with `mingw-w64-ucrt-x86_64-gcc`, then
 run `compila.ps1`.
+
+## Translations
+
+Thanks to the people who translated FluidWin: Turkish by @bugycugy, Arabic by @ahmdmusa.
 
 ## License
 

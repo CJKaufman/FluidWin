@@ -35,18 +35,37 @@ public:
     UINT versione = 0;
 
     void avvia(HWND h) { finestra = h; AddClipboardFormatListener(h); }
-    void ferma() { if (finestra) RemoveClipboardFormatListener(finestra); finestra = nullptr; svuota(); }
+    void ferma() {
+        if (riprova) { KillTimer(nullptr, riprova); riprova = 0; }
+        tentativi = 0;
+        if (finestra) RemoveClipboardFormatListener(finestra);
+        finestra = nullptr; svuota();
+    }
 
     void svuota() { voci.clear(); versione++; }
     void togli(UINT id) { voci.erase(std::remove_if(voci.begin(), voci.end(), [id](const Voce& v) { return v.id == id; }), voci.end()); versione++; }
 
     // WM_CLIPBOARDUPDATE
     void cambiato() {
-        if (ignora > 0) { ignora--; return; }   // l'abbiamo rimesso noi
-        if (!apri()) return;
+        if (riprova) { KillTimer(nullptr, riprova); riprova = 0; }
+        if (!finestra) return;
+        // La notifica non identifica la scrittura: si confronta lo stato reale, a clipboard bloccata.
+        // Se un'altra app li tiene aperti si riprova senza fermare le animazioni (prima Sleep(15) x 5).
+        if (!apri()) {
+            if (++tentativi <= 5) riprova = SetTimer(nullptr, 0, 30, [](HWND, UINT, UINT_PTR id, DWORD) {
+                auto& c = io();
+                if (c.riprova == id) c.cambiato();
+            });
+            else tentativi = 0;
+            return;
+        }
+        tentativi = 0;
+        if (seqMio && GetClipboardSequenceNumber() == seqMio) { CloseClipboard(); return; }
         static const UINT ESCLUDI = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
         static const UINT CRONO = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
-        bool vietato = IsClipboardFormatAvailable(ESCLUDI) != FALSE;
+        // Anche i gestori di password precedenti alla cronologia di Windows possono vietare il monitoraggio.
+        static const UINT IGNORA_VIEWER = RegisterClipboardFormatW(L"ClipboardViewerIgnore");
+        bool vietato = IsClipboardFormatAvailable(ESCLUDI) || IsClipboardFormatAvailable(IGNORA_VIEWER);
         // col segno presente si archivia solo se si legge davvero un DWORD che lo permette: illeggibile o troppo corto
         // vale come vietato (prima contava come permesso, e un testo riservato poteva finire nella cronologia, S2)
         if (!vietato && IsClipboardFormatAvailable(CRONO)) {
@@ -112,8 +131,15 @@ public:
         if (EmptyClipboard()) ok = SetClipboardData(it->immagine ? CF_DIB : CF_UNICODETEXT, g) != nullptr;
         if (!ok) GlobalFree(g);   // (riuscito: il blocco ora e' degli appunti)
         CloseClipboard();
+        // solo questa scrittura e' nostra, non la prossima notifica. Letto DOPO CloseClipboard: e' li' che Windows
+        // aggiunge i formati derivati (CF_TEXT, CF_LOCALE...) e il numero sale ancora (misurato: 9 dopo
+        // SetClipboardData, 12 dopo CloseClipboard), quindi letto prima non coincideva mai e la voce si ricopiava tutta
+        // (revisione profonda B-04). Dopo CloseClipboard un'altra app puo' scrivere prima della lettura: la sequenza vale
+        // come nostra solo se, letta, gli appunti sono ancora di finestra (il proprietario cambia solo con un
+        // EmptyClipboard di qualcun altro; il controllo viene dopo la lettura, quindi una scrittura in mezzo si vede).
+        // Altrimenti nessuna: la notifica dopo si tratta come esterna (Codex R20261210-123432-S2)
+        if (ok) { const DWORD s = GetClipboardSequenceNumber(); seqMio = GetClipboardOwner() == finestra ? s : 0; }
         if (ok) {
-            ignora++;
             Voce v = std::move(*it); voci.erase(it);
             FILETIME ft; GetSystemTimeAsFileTime(&ft); v.quando = ((INT64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
             voci.insert(voci.begin(), std::move(v));
@@ -125,11 +151,12 @@ public:
 private:
     HWND finestra = nullptr;
     UINT ultimoId = 0;
-    int ignora = 0;
+    DWORD seqMio = 0;
+    UINT_PTR riprova = 0;
+    unsigned tentativi = 0;
 
     bool apri() {
-        for (int i = 0; i < 5; i++) { if (OpenClipboard(finestra)) return true; Sleep(15); }   // un'altra app li tiene aperti
-        return false;
+        return OpenClipboard(finestra) != FALSE;
     }
 
 public:

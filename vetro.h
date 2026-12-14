@@ -14,6 +14,7 @@
 #include <cmath>
 #include <algorithm>
 #include "raggio.h"
+#include "ritmo.h"   // (battito al ritmo dello schermo di ogni finestra)
 #include "fabbriche.h"
 #include "testi.h"   // lingua dell'interfaccia (per tutte le finestre di vetro)
 
@@ -67,6 +68,13 @@ inline RECT areaPrimaria() {
     GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
     return mi.rcMonitor;
 }
+
+// messaggio "ridisegna dopo il render target rifatto" (vedi Finestra::finisci): registrato, per non scontrarsi con i
+// WM_APP+n che ogni modulo usa per conto suo
+inline UINT wmRidisegna() { static const UINT m = RegisterWindowMessageW(L"FluidWin.Vetro.Ridisegna"); return m; }
+// prove (solo dal messaggio WM_APP+82 con --log): il prossimo EndDraw vale come render target perso; disegni finiti
+inline bool& provaPerdita() { static bool b = false; return b; }
+inline unsigned& disegniFiniti() { static unsigned n = 0; return n; }
 
 class Finestra {
 public:
@@ -132,6 +140,19 @@ public:
         }
     }
 
+    // Finestra nascosta: superficie e finestra si riducono a 1x1 (le riporta alla misura posiziona, alla prossima
+    // apertura). Una finestra grande nascosta teneva la sua superficie intera (revisione di Gemini 2.3). Misurato con i
+    // contatori della memoria GPU per processo: le impostazioni a volte restituiscono i loro ~11 MB, la panoramica no (i
+    // suoi ~30 MB li tiene DWM: miniature dal vivo e acrilico a tutto schermo). Il render target resta lo stesso: icone e
+    // anteprime gia' create valgono ancora (giroRt non cambia)
+    void sgonfia() {
+        if (!rt || (W <= 1 && H <= 1)) return;
+        W = H = 1;
+        static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(1, 1));
+        // anche la finestra: e' layered, e DWM le tiene una superficie della sua misura anche nascosta
+        SetWindowPos(fin, nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
     void alfa(double k) { SetLayeredWindowAttributes(fin, 0, (BYTE)std::lround(std::clamp(k, 0.0, 1.0) * 255), LWA_ALPHA); }
 
     IDWriteTextFormat* formato(float pt, DWRITE_FONT_WEIGHT peso = DWRITE_FONT_WEIGHT_NORMAL,
@@ -162,7 +183,10 @@ public:
     void testo(const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r, D2D1_COLOR_F c) {
         if (!f || s.empty()) return;
         pen->SetColor(c);
-        rt->DrawText(s.c_str(), (UINT32)s.size(), f, r, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        // In arabo il testo latino (titoli delle finestre, nomi di file, ricerche) si isola, se no DirectWrite porta
+        // la punteggiatura finale in testa ("Prova (1)..." -> "...Prova (1)"); vedi testi::latino
+        const std::wstring v = testi::latino(s);
+        rt->DrawText(v.c_str(), (UINT32)v.size(), f, r, pen, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 
     D2D1_COLOR_F inchiostro(float a = 1) const {
@@ -182,10 +206,23 @@ public:
         return true;
     }
 
+    // Render target perso (driver aggiornato, cambio di schermo o HDR): quello nuovo e' vuoto, quindi si chiede subito
+    // un altro WM_PAINT. Prima si validava la finestra e una finestra ferma (impostazioni, avviso, pila) restava vetro
+    // senza testi finche' non ci passava sopra il mouse (revisione profonda G-02). Un solo nuovo tentativo di fila: se
+    // anche quello fallisce si valida lo stesso, niente WM_PAINT a ripetizione mentre la GPU non c'e'.
+    // L'invalidazione arriva con un messaggio postato (vedi procedura): fatta qui, durante WM_PAINT, la consumava il
+    // BeginPaint/EndPaint che la procedura fa dopo il disegno (Codex R20261210-123432-S1)
     void finisci() {
-        if (rt->EndDraw() == (HRESULT)D2DERR_RECREATE_TARGET) { pen->Release(); pen = nullptr; rt->Release(); rt = nullptr; creaRt(); giroRt++; }
+        HRESULT fine = rt->EndDraw();
+        disegniFiniti()++;
+        if (provaPerdita()) { provaPerdita() = false; fine = (HRESULT)D2DERR_RECREATE_TARGET; }
+        if (fine == (HRESULT)D2DERR_RECREATE_TARGET) {
+            pen->Release(); pen = nullptr; rt->Release(); rt = nullptr; creaRt(); giroRt++;
+            if (rt && pen && !riprovaRt) { riprovaRt = true; ValidateRect(fin, nullptr); PostMessageW(fin, wmRidisegna(), 0, 0); return; }
+        } else riprovaRt = false;
         ValidateRect(fin, nullptr);
     }
+    bool riprovaRt = false;
 
     // Cambia ogni volta che il render target viene ricreato: le bitmap create col vecchio (icone, anteprime) non valgono
     // sul nuovo. Chi ne tiene lo confronta prima di disegnare e le rifa' (audit FW-AUDIT-012)
@@ -205,11 +242,16 @@ public:
     }
 
 private:
+    // Senza attesa dello schermo (D2D1_PRESENT_OPTIONS_IMMEDIATELY): il ritmo lo da' gia' il Battito, al vblank dello
+    // schermo giusto. Con le opzioni di serie EndDraw aspettava il vblank a ogni disegno, sul thread principale: misurato
+    // fino a 5,5 ms a 180 Hz, 16,6 ms sul 60/75 Hz di un amico dell'utente (messaggi lenti FluidWin.Battito e
+    // Vetro.Ridisegna aprendo la ricerca), e con due finestre di vetro nello stesso fotogramma le attese si sommavano.
+    // DWM compone comunque la finestra: niente strappi
     void creaRt() {
         ID2D1HwndRenderTarget* finestra = nullptr;
         f2d->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
                                         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96),
-                                    D2D1::HwndRenderTargetProperties(fin, D2D1::SizeU(std::max(1, W), std::max(1, H))), &finestra);
+                                    D2D1::HwndRenderTargetProperties(fin, D2D1::SizeU(std::max(1, W), std::max(1, H)), D2D1_PRESENT_OPTIONS_IMMEDIATELY), &finestra);
         rt = finestra;
         if (rt) {
             rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);   // sul vetro il ClearType farebbe aloni colorati
@@ -233,7 +275,7 @@ public:
     void iscrivi(HWND h, UINT id) {
         EnterCriticalSection(&cs);
         bool c = false; for (auto& x : el) if (x.h == h && x.id == id) c = true;
-        if (!c) el.push_back({h, id, 0});
+        if (!c) el.push_back({h, id, 0, 0});
         LeaveCriticalSection(&cs);
         SetEvent(sveglia);
     }
@@ -249,7 +291,7 @@ public:
     }
 
 private:
-    struct Iscritto { HWND h; UINT id; LONG inViaggio; };
+    struct Iscritto { HWND h; UINT id; LONG inViaggio; double quando = 0; };   // quando: prossimo fotogramma (secondi QPC)
     std::vector<Iscritto> el;
     CRITICAL_SECTION cs{};
     HANDLE sveglia = nullptr, timer = nullptr;
@@ -264,23 +306,36 @@ private:
     static DWORD WINAPI giro(LPVOID p) {
         Battito* b = (Battito*)p;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
+        const auto adesso = [&] { LARGE_INTEGER c; QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)fq.QuadPart; };
         for (;;) {
+            // Ogni finestra al ritmo del suo schermo (frequenza letta ogni volta: puo' cambiare, e la finestra puo'
+            // passare a un altro schermo). Prima tutte al ritmo dello schermo principale: col notch o un pannello su
+            // un secondo schermo a 75 Hz e il principale a 165 Hz, 165 fotogrammi al secondo di cui piu' di meta'
+            // persi (audit sul doppio schermo, P5)
+            const double pDwm = ritmo::periodoDwm();
+            const double t = adesso();
+            double prossimo = t + 0.1;
             EnterCriticalSection(&b->cs);
             const bool vuoto = b->el.empty();
             for (size_t i = 0; i < b->el.size();) {
                 Iscritto& x = b->el[i];
                 if (!IsWindow(x.h)) { b->el.erase(b->el.begin() + i); continue; }
-                if (!x.inViaggio && PostMessageW(x.h, b->msg, x.id, 0)) x.inViaggio = 1;
+                double per = ritmo::periodo(MonitorFromWindow(x.h, MONITOR_DEFAULTTONEAREST));
+                if (per <= 0) per = pDwm > 0 ? pDwm : 1.0 / 60;
+                per = std::clamp(per, 1.0 / 500, 1.0 / 24);
+                if (t >= x.quando - 0.0005) {
+                    if (!x.inViaggio && PostMessageW(x.h, b->msg, x.id, 0)) x.inViaggio = 1;
+                    // passo regolare; se si e' rimasti indietro (thread fermo, schermo cambiato) si riparte da adesso
+                    x.quando = (t - x.quando < per) ? x.quando + per : t + per;
+                }
+                prossimo = std::min(prossimo, x.quando);
                 i++;
             }
             LeaveCriticalSection(&b->cs);
             if (vuoto) { WaitForSingleObject(b->sveglia, INFINITE); continue; }
-            // un fotogramma dello schermo (frequenza letta ogni volta: puo' cambiare)
-            double periodo = 1.0 / 60;
-            DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
-            if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.rateRefresh.uiNumerator && ti.rateRefresh.uiDenominator)
-                periodo = std::clamp((double)ti.rateRefresh.uiDenominator / ti.rateRefresh.uiNumerator, 1.0 / 360, 1.0 / 30);
-            LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)(periodo * 1e7);   // unita' da 100 ns, negativo = relativo
+            const double attesa = std::clamp(prossimo - adesso(), 0.0005, 1.0 / 24);
+            LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)(attesa * 1e7);   // unita' da 100 ns, negativo = relativo
             if (b->timer && SetWaitableTimer(b->timer, &dt, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(b->timer, 100);
             else Sleep(8);
         }
@@ -328,6 +383,7 @@ template <class T> LRESULT CALLBACK procedura(HWND h, UINT m, WPARAM w, LPARAM l
             return 0;
         }
     }
+    if (m == wmRidisegna()) { InvalidateRect(h, nullptr, FALSE); return 0; }   // render target rifatto: vedi finisci
     if (io) { LRESULT r = 0; if (io->messaggio(h, m, w, l, r)) return r; }
     return DefWindowProcW(h, m, w, l);
 }

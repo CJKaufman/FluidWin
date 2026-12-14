@@ -5,35 +5,11 @@
 namespace dock {
 
 // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
+// Tutte le viste del centro di controllo vivono in un'unica finestra (pannello / vetroPannello).
 
-// ---- due schede, come carte: 0 = centro di controllo (anche widget e app in background), 1 = notifiche ----
+inline auto Motore::schedaFinestra(HWND h) const -> bool { return h && (h == pannello || h == vetroPannello); }
 
-// ---- viste del centro di controllo, tutte nella stessa finestra ----
-
-inline auto Motore::scambiaScheda() -> void {
-    Scheda& a = altra;
-    std::swap(pannello, a.pannello); std::swap(vetroPannello, a.vetroPannello); std::swap(scP, a.scP); std::swap(targetP, a.targetP);
-    std::swap(visualP, a.visualP); std::swap(effettoP, a.effettoP); std::swap(bersaglioP, a.bersaglioP);
-    std::swap(pannelloTipo, a.pannelloTipo); std::swap(pannelloChiuso, a.pannelloChiuso);
-    std::swap(pDirty, a.pDirty); std::swap(pAnimazione, a.pAnimazione); std::swap(pChiusura, a.pChiusura); std::swap(pMouseDentro, a.pMouseDentro);
-    std::swap(trascinaVolume, a.trascinaVolume); std::swap(trascinaLum, a.trascinaLum);
-    std::swap(pT0, a.pT0); std::swap(pChiusoT, a.pChiusoT); std::swap(pK, a.pK); std::swap(PW, a.PW); std::swap(PH, a.PH);
-    std::swap(pDissolvi, a.pDissolvi); std::swap(pDissT0, a.pDissT0); std::swap(pOpContenuto, a.pOpContenuto);
-    std::swap(rettPannello, a.rettPannello); std::swap(elementi, a.elementi); std::swap(evidP, a.evidP);
-    std::swap(pSopra, a.pSopra); std::swap(pPremuto, a.pPremuto);
-    std::swap(posDietro, a.posDietro); std::swap(posObj, a.posObj); std::swap(gira, a.gira); std::swap(davanti, a.davanti); std::swap(chiudiAlle, a.chiudiAlle);
-}
-
-inline auto Motore::usa(int slot) -> void { if (slot != slotCorrente) { scambiaScheda(); slotCorrente = slot; } }
-
-// una sola finestra per tutto il centro di controllo: le notifiche non sono piu' una carta a parte
-inline auto Motore::slotDiTipo(int) -> int { return 0; }
-
-inline auto Motore::slotDiFinestra(HWND h) const -> int { return (h == pannello || h == vetroPannello) ? slotCorrente : 1 - slotCorrente; }
-
-inline auto Motore::schedaFinestra(HWND h) const -> bool { return h && (h == pannello || h == vetroPannello || h == altra.pannello || h == altra.vetroPannello); }
-
-inline auto Motore::nessunaScheda() const -> bool { return pannelloTipo == P_NESSUNO && altra.pannelloTipo == P_NESSUNO; }
+inline auto Motore::nessunaScheda() const -> bool { return pannelloTipo == P_NESSUNO; }
 
 inline auto Motore::adesso() -> double {
     static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return (double)q.QuadPart; }();
@@ -41,15 +17,21 @@ inline auto Motore::adesso() -> double {
 }
 
 inline auto Motore::pannelloDaDisegnare() const -> bool {
-    return (pannelloTipo != P_NESSUNO && (pDirty || pAnimazione)) || (altra.pannelloTipo != P_NESSUNO && (altra.pDirty || altra.pAnimazione));
+    return pannelloTipo != P_NESSUNO && (pDirty || pAnimazione);
 }
 
-inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
+inline auto Motore::creaPannello(HINSTANCE inst) -> bool {
+    leggiTaraturaLaboratorio();
     PWMAX = std::ceil(336 * dpi); PHMAX = std::ceil(760 * dpi);
-    if (principale) {
-        const int larghezzaMonitor = schermo.right - schermo.left;
-        larghezzaSuperficieCentro = std::clamp(larghezzaMonitor, (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-    }
+    // La swap chain del pannello ospita solo i controlli (fino a LARGHEZZA_IMPOSTAZIONI = 780 o alla soglia del dock
+    // unito + margine impostazioni): il vetro Liquid Glass usa la propria superficie separata su HWND vetro.
+    const int maxLogico = (int)std::ceil(std::max({LARGHEZZA_IMPOSTAZIONI,
+                                                   sogliaSplitDock + larghezzaExtraImpostazioni,
+                                                   larghezzaIdealeCentro + larghezzaExtraImpostazioni}) * dpi);
+    // (non limitata alla larghezza dello schermo dell'avvio: il dock puo' passare su uno schermo piu' largo con la
+    // stessa scala, senza riavvio, e le impostazioni restavano strette; lo schermo corrente lo considera il
+    // posizionamento, allineaPannelloAlDock. Revisione di Gemini 1.6, 29/11)
+    larghezzaSuperficieCentro = (UINT)std::clamp(maxLogico, (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     WNDCLASSW wp{}; wp.lpfnWndProc = procPannello; wp.hInstance = inst; wp.lpszClassName = L"FluidWin.Pannello";
     wp.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wp);
@@ -57,6 +39,11 @@ inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
                                WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
     vetroPannello = creaVetro(inst);
     BOOL niente = TRUE; DwmSetWindowAttribute(pannello, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
+    return superficiePannello();
+}
+
+// swap chain, DirectComposition e bersaglio Direct2D del centro sulla device del dock (all'avvio e cambiando scheda)
+inline auto Motore::superficiePannello() -> bool {
     // ogni passo puo' fallire: false (niente centro), mai un puntatore nullo usato dopo (audit FW-AUDIT-004)
     IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; IDXGIFactory2* fab = nullptr;
     HRESULT hr = dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd);
@@ -64,7 +51,7 @@ inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
     if (SUCCEEDED(hr)) hr = ad->GetParent(__uuidof(IDXGIFactory2), (void**)&fab);
     if (SUCCEEDED(hr)) {
         DXGI_SWAP_CHAIN_DESC1 sd{};
-        sd.Width = principale ? larghezzaSuperficieCentro : (UINT)PWMAX;
+        sd.Width = larghezzaSuperficieCentro;
         sd.Height = (UINT)PHMAX; sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -88,52 +75,66 @@ inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
 }
 
 inline auto Motore::apriPannello(int tipo) -> void {
-    const int slot = slotDiTipo(tipo);
-    usa(1 - slot);
-    const bool altraAperta = pannelloTipo != P_NESSUNO && !pChiusura;
-    usa(slot);
     if (pDissolvi < 0) nascondiPannello();   // stava svanendo verso le impostazioni: si riapre da capo
     if (pannelloTipo == tipo && !pChiusura) {
-        if (!davanti && altraAperta) { mescola(slot); return; }   // era dietro: torna davanti girando da sinistra
-        chiudiPannello(); return;                                   // era davanti: si chiude
+        chiudiPannello(); return;
     }
     // si sta chiudendo: torna indietro dal punto in cui e' (prima ripartiva da zero, e per 0,3 s dopo la chiusura i
     // clic si ignoravano). Stessa curva dell'apertura, ripresa dalla stessa altezza
     if (pannelloTipo == tipo && pChiusura) {
         const double k = std::clamp(pK < 0 ? 0.0 : pK, 0.0, 1.0);
-        const double x = 1 - std::pow(1 - k, 1.0 / 4);
-        pT0 = adesso() - x * (centroDalDock ? 0.42 : 0.25);
+        const double esp = (centroDalDock && centroSeparato) ? 1.85 : 4.0;
+        const double x = 1.0 - std::pow(1.0 - k, 1.0 / esp);
+        pT0 = adesso() - x * durataAperturaCentro();
         pChiusura = false; pAnimazione = true; pDirty = true;
         SetForegroundWindow(pannello);
-        ordinaSchede(); usa(slot);
+        ordinaPannello();
         return;
     }
-    if (tipo == P_CONTROLLO) { leggiUscita(); sis.avvia(); sis.rileggi(); }
+    leggiTaraturaLaboratorio();   // (soglia della goccia e misure: valgono per ogni vista, vedi centroDalDock)
+    if (tipo == P_CONTROLLO) sincronizzaControllo();
     pannelloTipo = tipo; pChiusura = false; pT0 = adesso(); pK = -1;
+    aggiornaTimerBordo();
     dirty = true;   // il dock risale subito con il pannello (aperto anche dal notch o da Win+N: senza, aspettava il suo timer)
     pSopra = pPremuto = -1; evidP.clear(); trascinaVolume = false; pMouseDentro = false;
     PW = PWMAX;
+    // ogni vista aperta da fuori (notifiche dalla data del dock o dal notch, Win+N, pannelli dell'isola) nasce dal vetro
+    // del dock come il centro di controllo: unita col dock corto, a goccia col dock lungo. Prima solo il centro di
+    // controllo; le altre avevano un vetro loro che cresceva dall'icona, e la stessa vista aveva due aspetti diversi a
+    // seconda che ci si arrivasse dal centro o dalla data (richiesta dell'utente, 1.5.0)
+    centroDalDock = vetro && !IsRectEmpty(&baseVetroCentro);
+    centroSeparato = centroDalDock && (lunghezzaBaseDock() > sogliaSplitDock * dpi);
     // spazio vero accanto all'icona del centro di controllo (schermi bassi, scala al 150%: 1080 px sono 720 punti):
     // nessuna vista lo supera. Il pannello sta dal lato interno del dock: sopra l'icona (dock in basso), sotto (in alto),
     // alla sua destra o alla sua sinistra (ai lati, col fondo all'altezza del fondo dell'icona)
     const RECT ic = aSchermo(rettCentro());
     const int stacco = (int)std::round(PAD + 10 * dpi);
+    const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
     int y1 = ic.top - stacco;   // (bordo in basso del pannello; col dock in alto e' quello in alto)
-    if (lato == 1) y1 = ic.bottom + stacco;
+    if (centroDalDock && centroSeparato && !verticale()) {
+        y1 = (lato == 1) ? (int)(baseVetroCentro.bottom + staccoSplit) : (int)(baseVetroCentro.top - staccoSplit);
+    } else if (lato == 1) y1 = ic.bottom + stacco;
     else if (verticale()) y1 = std::min((int)ic.bottom + (int)PAD, (int)schermo.bottom - 8);
     phDisponibile = std::max(200 * dpi, (float)(lato == 1 ? schermo.bottom - y1 : y1 - schermo.top) - 12 * dpi);
-    // Dock ai lati (vedi scalaLato): il centro di controllo nasce dal vetro del dock e lo riempie. La scala e' quella
-    // che porta la sua altezza naturale all'altezza del vetro, senza uscire dallo spazio accanto al dock, dalla
-    // superficie del pannello o da SCALA_LATO_MAX (oltre, il resto dell'altezza si divide sopra e sotto)
+    // Dock ai lati (vedi scalaLato): nella modalita' corta unita il centro di controllo nasce dal vetro del dock e lo riempie;
+    // nella modalita' lunga separata (centroSeparato) mantiene invece le sue proporzioni compatte ideali e si stacca a goccia!
     scalaLato = 1;
-    if (tipo == P_CONTROLLO && verticale() && vetro && !IsRectEmpty(&baseVetroCentro)) {
-        centroDalDock = true;   // (serve gia' ad altezzaVista qui sotto; si riassegna uguale piu' avanti)
-        const float naturale = std::max(1.0f, altezzaControllo());
-        const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
-        const float spazioX = float(lato == 2 ? schermo.right - (ic.right + stacco) : (ic.left - stacco) - schermo.left) - 8 * dpi;
-        const float largMax = std::min(spazioX, float(larghezzaSuperficieCentro));
-        scalaLato = std::clamp(std::min(vetroH / naturale, largMax / PWMAX), 1.0f, SCALA_LATO_MAX);
-        PW = std::round(PWMAX * scalaLato);
+    if (centroDalDock && verticale()) {
+        if (centroSeparato) {
+            const float spazioX = float(lato == 2 ? schermo.right - (baseVetroCentro.right + staccoSplit)
+                                                  : (baseVetroCentro.left - staccoSplit) - schermo.left) - 8 * dpi;
+            PW = std::min(std::max(PWMAX, std::round(larghezzaIdealeCentro * dpi)),
+                          std::max(PWMAX, std::min(spazioX, float(larghezzaSuperficieCentro))));
+        } else {
+            const float naturale = std::max(1.0f, altezzaControllo());
+            const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
+            const float spazioX = float(lato == 2 ? schermo.right - (ic.right + stacco) : (ic.left - stacco) - schermo.left) - 8 * dpi;
+            const float largMax = std::min(spazioX, float(larghezzaSuperficieCentro));
+            scalaLato = std::clamp(std::min(vetroH / naturale, largMax / PWMAX), 1.0f, SCALA_LATO_MAX);
+            PW = std::round(PWMAX * scalaLato);
+        }
+    } else if (centroDalDock && centroSeparato) {
+        PW = std::min(float(larghezzaSuperficieCentro), std::max(PWMAX, std::round(larghezzaIdealeCentro * dpi)));
     }
     preparaVista(tipo);
     PH = altezzaVista(tipo);
@@ -142,26 +143,56 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // (schermo piu' stretto del pannello: i due limiti si invertirebbero, e std::clamp con lo > hi non e' definito, S15)
     const int xMin = (int)schermo.left + (int)PW + 8, xMax = std::max(xMin, (int)schermo.right - 8);
     int x1 = std::clamp((int)ic.right + (int)std::round(PAD), xMin, xMax);
-    if (lato == 2) x1 = ic.right + stacco + (int)PW;
-    else if (lato == 3) x1 = ic.left - stacco;
+    if (centroDalDock && centroSeparato && !verticale()) {
+        const LONG cx = (baseVetroCentro.left + baseVetroCentro.right + (LONG)PW) / 2;
+        x1 = (int)std::clamp(cx, (LONG)xMin, (LONG)xMax);
+    } else if (lato == 2) {
+        x1 = (centroDalDock && centroSeparato ? (int)baseVetroCentro.right + staccoSplit : (int)ic.right + stacco) + (int)PW;
+    } else if (lato == 3) {
+        x1 = (centroDalDock && centroSeparato ? (int)baseVetroCentro.left - staccoSplit : (int)ic.left - stacco);
+    }
     rettPannello = lato == 1 ? RECT{x1 - (int)PW, y1, x1, y1 + (int)PH} : RECT{x1 - (int)PW, y1 - (int)PH, x1, y1};
-    centroDalDock = tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
     if (centroDalDock) {
         if (verticale()) {
             LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - LONG(PH))/2;
-            top = std::clamp(top, schermo.top, std::max(schermo.top, schermo.bottom-LONG(PH)));
-            OffsetRect(&rettPannello, 0, top-rettPannello.top);
+            top = std::clamp(top, schermo.top + 8, std::max(schermo.top + 8, schermo.bottom - LONG(PH) - 8));
+            OffsetRect(&rettPannello, 0, top - rettPannello.top);
+        } else if (!centroSeparato) {
+            allineaPannelloAlDock();
+        }
+        if (vetroComposto) {
+            // Fotografa la porzione di schermo dietro al dock, al futuro Centro e all'eventuale salita/allargamento
+            // delle Impostazioni PRIMA che il pannello compaia, cosi' la legge di Snell rifrange sempre i pixel veri!
+            RECT areaCattura{};
+            UnionRect(&areaCattura, &baseVetroCentro, &rettPannello);
+            const LONG extraW = std::lround(260.0f * dpi);
+            const LONG extraH = std::lround(260.0f * dpi);
+            InflateRect(&areaCattura, extraW, extraH);
+            IntersectRect(&areaCattura, &areaCattura, &schermo);
+            // Da escludere non solo il fondo del dock ma tutta la fascia delle sue icone: col mouse sul dock quelle
+            // ingrandite dalla lente e l'etichetta sporgono oltre il fondo, e la riga "pulita" copiata al loro posto
+            // passava dentro un'icona, spalmata poi su tutta la sagoma (fascia 1301-1384 contro un fondo da 1384, misurato;
+            // revisione di Gemini 1.4b, 29/11). Lungo il dock: meta' fascia, quanto sporge al massimo un'icona ingrandita
+            RECT escludi = baseVetroCentro, ri{};
+            if (icone && GetWindowRect(icone, &ri)) {
+                const LONG fascia = verticale() ? ri.right - ri.left : ri.bottom - ri.top;
+                switch (lato) {
+                    case 1:  escludi.bottom = std::max(escludi.bottom, ri.bottom); break;
+                    case 2:  escludi.right = std::max(escludi.right, ri.right); break;
+                    case 3:  escludi.left = std::min(escludi.left, ri.left); break;
+                    default: escludi.top = std::min(escludi.top, ri.top);
+                }
+                if (verticale()) InflateRect(&escludi, 0, fascia / 2); else InflateRect(&escludi, fascia / 2, 0);
+            }
+            sfondoDock.catturaSfondoLente(areaCattura, escludi);
         }
     }
-    posDietro = posObj = 0; gira = false; davanti = true; chiudiAlle = -1;
     posizionaPannello(0);
     ShowWindow(vetroPannello, centroDalDock ? SW_HIDE : SW_SHOWNOACTIVATE);
     ShowWindow(pannello, SW_SHOW);
     if (registro) { char b[120]; snprintf(b, 120, "pannello %d aperto: visibile %d, rett %ld,%ld-%ld,%ld", tipo, (int)IsWindowVisible(pannello), rettPannello.left, rettPannello.top, rettPannello.right, rettPannello.bottom); scrivi(b); }
-    // l'altra carta, se e' aperta, va dietro: un po' piu' piccola, se ne vede solo il bordo sinistro
-    if (altraAperta) { usa(1 - slot); davanti = false; posObj = 1; gira = false; chiudiAlle = -1; pAnimazione = true; usa(slot); }
     prendiFuoco(pannello);   // (come il launcher: senza il primo piano il controllo di sicurezza lo richiudeva dopo 0,6 s)
-    ordinaSchede(); usa(slot);
+    ordinaPannello();
     pT0 = adesso();
     pDirty = true;
 }
@@ -174,7 +205,7 @@ inline auto Motore::preparaVista(int tipo) -> void {
         wCitta = false; wK = 0; wUnitaPos = -1; wTesto.clear(); wCercato.clear(); wLuoghi.clear(); wStato = widget::R_VUOTA; wSel = 0;
     }
     else if (tipo == P_NOTIFICHE) chiediNotifiche();   // si apre subito con l'ultimo elenco, il nuovo arriva dal thread
-    else if (tipo == P_CONTROLLO) { leggiUscita(); sis.avvia(); sis.rileggi(); }
+    else if (tipo == P_CONTROLLO) sincronizzaControllo();
     else if (tipo == P_MIXER) mix.leggi();
     else if (tipo == P_APPUNTI) versioneAppunti = appunti::Cronologia::io().versione;
     else if (tipo == P_WIFI) { wlan.avvia(); wlan.cerca(); wlCercataT = adesso(); copiaWifi(); }   // (il thread parte alla prima apertura)
@@ -192,9 +223,9 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
     else if (tipo == P_WIFI) h = altezzaWifi() + testa;
     else h = altezzaControllo();
     h = std::min(h, altezzaMassimaP());
-    // dock ai lati: ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo, ingrandito di
-    // scalaLato, la riempie; le altre si allungano). Prima il pannello restava piu' basso e il vetro unito vuoto
-    if (slotCorrente == 0 && centroDalDock && verticale()) {
+    // dock ai lati (solo modalita' corta unita): ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo,
+    // ingrandito di scalaLato, la riempie; le altre si allungano). Nella modalita' separata (centroSeparato) mantiene le sue proporzioni!
+    if (centroDalDock && !centroSeparato && verticale()) {
         if (tipo == P_CONTROLLO) h = std::round(altezzaControllo() * scalaLato);
         const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
         h = std::min(std::max(h, vetroH), PHMAX);
@@ -222,82 +253,62 @@ inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_CONTROLLO &&
 
 inline auto Motore::inTransizione() const -> bool { return tVista >= 0; }
 
-// La carta dietro torna davanti: esce a sinistra, passa sopra l'altra a meta' strada e si rimette al suo posto
-// (in senso antiorario); l'altra intanto scivola dietro
-inline auto Motore::mescola(int slot) -> void {
-    usa(slot);
-    if (pannelloTipo == P_NESSUNO || pChiusura || davanti) return;
-    posObj = 0; gira = true; pAnimazione = true; pDirty = true; chiudiAlle = -1;
-    usa(1 - slot); posObj = 1; gira = false; pAnimazione = true;
-    usa(slot);
-    SetForegroundWindow(pannello);
-    ordinaSchede(); usa(slot);   // l'attivazione la porterebbe subito in cima: resta sotto fino a meta' giro
-}
-
-// ordine delle finestre: la carta davanti (contenuto, poi il suo vetro), poi quella dietro
-inline auto Motore::ordinaSchede() -> void {
-    usa(0); const bool primaZero = davanti || altra.pannelloTipo == P_NESSUNO;
-    HWND c0 = pannello, v0 = vetroPannello, c1 = altra.pannello, v1 = altra.vetroPannello;
-    HWND a = primaZero ? c0 : c1, av = primaZero ? v0 : v1, b = primaZero ? c1 : c0, bv = primaZero ? v1 : v0;
+// ordine delle finestre: il contenuto del pannello davanti, subito sotto il suo vetro
+inline auto Motore::ordinaPannello() -> void {
     const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    SetWindowPos(a, HWND_TOPMOST, 0, 0, 0, 0, f);
-    SetWindowPos(av, a, 0, 0, 0, 0, f);
-    SetWindowPos(b, av, 0, 0, 0, 0, f);
-    SetWindowPos(bv, b, 0, 0, 0, 0, f);
+    if (pannello) SetWindowPos(pannello, HWND_TOPMOST, 0, 0, 0, 0, f);
+    if (vetroPannello && pannello) SetWindowPos(vetroPannello, pannello, 0, 0, 0, 0, f);
 }
 
-// a ogni fotogramma: le carte vanno verso la loro posa, partono le chiusure ritardate, chi gira passa sopra
-inline auto Motore::animaSchede() -> void {
-    const double ora = adesso();
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO) continue;
-        if (chiudiAlle > 0 && ora >= chiudiAlle) { chiudiAlle = -1; chiudiPannello(); usa(s); }
-        if (chiudiAlle > 0) pAnimazione = true;   // in attesa della sua chiusura
-        if (posDietro != posObj) {
-            const double passo = dtFotogramma / 0.30;
-            posDietro = std::abs(posObj - posDietro) <= passo ? posObj : posDietro + (posObj > posDietro ? passo : -passo);
-            pAnimazione = true;
-            if (posDietro == posObj) gira = false;
-        }
-    }
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO || !gira || davanti || posDietro > 0.5) continue;
-        davanti = true; usa(1 - s); davanti = false;   // a meta' giro passa sopra
-        ordinaSchede();
-        break;
-    }
-}
+inline auto Motore::chiudiTutte() -> void { chiudiPannello(); }
 
-// chiusura di tutte e due (clic altrove, Esc): prima quella davanti, l'altra poco dopo, ognuna con la sua animazione
-inline auto Motore::chiudiTutte() -> void {
-    int fronte = -1;
-    for (int s : {0, 1}) { usa(s); if (pannelloTipo != P_NESSUNO && !pChiusura && davanti) fronte = s; }
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO || pChiusura || s == fronte) continue;
-        if (fronte < 0) chiudiPannello(); else { chiudiAlle = adesso() + 0.08; pAnimazione = true; }
-    }
-    if (fronte >= 0) { usa(fronte); chiudiPannello(); }
-}
-
-inline auto Motore::nascondiSchede() -> void { for (int s : {0, 1}) { usa(s); nascondiPannello(); } }
+inline auto Motore::nascondiSchede() -> void { nascondiPannello(); }
 
 // verso le impostazioni di FluidWin: il vetro lo prende subito la loro finestra (cresce da questo rettangolo), il
 // contenuto svanisce sul posto sopra di lei. Niente rimpicciolimento verso l'icona: sembrerebbe chiudersi e basta
 inline auto Motore::cediPannello() -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || pDissolvi < 0) return;
     if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
-    pDissolvi = -1; pDissT0 = adesso(); pAnimazione = true; pDirty = true; chiudiAlle = -1;
+    pDissolvi = -1; pDissT0 = adesso(); pAnimazione = true; pDirty = true;
     ShowWindow(vetroPannello, SW_HIDE);
     scrivi("centro di controllo: passa alle impostazioni");
 }
 
 // ritorno dalle impostazioni: il centro di controllo si riapre gia' grande dove le impostazioni sono rientrate, il
 // vetro subito (prende il posto del loro) e il contenuto in dissolvenza
+inline auto Motore::provaPiastrellaImpostazioni() -> void {
+    if (pannelloTipo != P_CONTROLLO) { scrivi("prova: piastrella delle impostazioni senza centro di controllo"); return; }
+    eseguiPannello({{}, A_FLUIDWIN, 0});
+}
+
+// Impostazioni chieste da fuori (menu del dock, ricerca, icona di notifica, seconda istanza): la stessa pagina del
+// centro di controllo, che si apre e intanto si allarga. Prima erano una finestra a parte, con il vetro acrilico, al
+// centro dello schermo e con un'altra barra laterale: la stessa finestra aveva due aspetti (segnalato dall'utente,
+// 8/12/2026). false: il centro non si puo' aprire (dock spento, schermo intero) e restano una finestra a parte
+inline auto Motore::apriImpostazioniDaFuori() -> bool {
+    if (!attivo || nascostoSchermoIntero) return false;
+    if (lAperto) { if (!lChiusura) chiudiLauncher(); apriDopo(3, 0); return true; }   // (prima si chiude il launcher)
+    if (pannelloTipo == P_CONTROLLO && !pChiusura && paginaImpostazioni) {   // gia' aperte: vengono davanti
+        prendiFuoco(pannello);
+        if (ingressoImpostazioni) if (const HWND h = ingressoImpostazioni()) SetFocus(h);
+        return true;
+    }
+    if (pannelloTipo != P_CONTROLLO || pChiusura || pDissolvi < 0) {
+        if (pannelloTipo != P_NESSUNO && pannelloTipo != P_CONTROLLO) nascondiPannello();   // (un'altra vista)
+        apriPannello(P_CONTROLLO);   // (se si stava chiudendo torna indietro)
+    }
+    if (pannelloTipo != P_CONTROLLO || pChiusura) return false;
+    if (paginaImpostazioni) {   // ripreso mentre si chiudeva dalla pagina: e' gia' larga, A_FLUIDWIN la stringerebbe
+        prendiFuoco(pannello);
+        if (ingressoImpostazioni) if (const HWND h = ingressoImpostazioni()) SetFocus(h);
+        return true;
+    }
+    scrivi("impostazioni: chieste da fuori, pagina del centro di controllo");
+    eseguiPannello({{}, A_FLUIDWIN, 0});
+    return true;
+}
+
 inline auto Motore::riapriControllo() -> void {
-    usa(slotDiTipo(P_CONTROLLO));
     if (pannelloTipo != P_NESSUNO) nascondiPannello();   // (aperto nel frattempo, o ancora in dissolvenza)
     apriPannello(P_CONTROLLO);
     if (pannelloTipo != P_CONTROLLO) return;
@@ -309,19 +320,15 @@ inline auto Motore::riapriControllo() -> void {
 
 inline auto Motore::chiudiPannello() -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || pDissolvi < 0) return;   // (verso le impostazioni: svanisce da solo)
-    // chiuso mentre si apriva: la chiusura parte dall'altezza a cui e' arrivato, non da tutto aperto
-    // (tutte le viste crescono dall'icona del centro di controllo e ci rientrano)
+    // chiuso mentre si apriva: la chiusura parte dall'altezza a cui e' arrivato, con la stessa velocita' simmetrica dell'apertura
     const double k = std::clamp(pK < 0 ? 0.0 : pK, 0.0, 1.0);
-    pChiusura = true; pT0 = adesso() - std::sqrt(1 - k) * 0.17; pDirty = true; chiudiAlle = -1;
-    if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
-    // si chiude quella davanti e l'altra resta: torna davanti al suo posto (senza giro)
-    const int s = slotCorrente;
-    usa(1 - s);
-    if (pannelloTipo != P_NESSUNO && !pChiusura && chiudiAlle < 0 && !davanti) {
-        posObj = 0; gira = false; davanti = true; pAnimazione = true;
-        SetForegroundWindow(pannello);
+    double xIniz = std::sqrt(1.0 - k);
+    if (centroDalDock) {
+        const double esp = centroSeparato ? 1.85 : 4.0;
+        xIniz = std::pow(1.0 - k, 1.0 / esp);
     }
-    usa(s);
+    pChiusura = true; pT0 = adesso() - xIniz * durataChiusuraCentro(); pDirty = true;
+    if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
 }
 
 // alto quanto serve; se sopra l'isola non c'e' tanto spazio, la versione compatta (vedi disegnaControllo)
@@ -346,13 +353,16 @@ inline auto Motore::altezzaControllo() const -> float {
 }
 
 inline auto Motore::nascondiPannello() -> void {
-    if (slotCorrente == 0) extraImpostazioni = velocitaExtraImpostazioni = 0;
-    if (slotCorrente == 0 && paginaImpostazioni) {
+    extraImpostazioni = velocitaExtraImpostazioni = 0;
+    salitaImpostazioni = velocitaSalitaImpostazioni = 0;
+    extraImpostazioniObiettivo = salitaImpostazioniObiettivo = 0;
+    if (paginaImpostazioni) {
         paginaImpostazioni = false;
         if (staccaPaginaImpostazioni) staccaPaginaImpostazioni();
     }
-    if (slotCorrente == 0 && centroDalDock) {
-        centroDalDock = false; aperturaVetroCentro = 0;
+    if (centroDalDock) {
+        centroDalDock = false; centroSeparato = false; aperturaVetroCentro = 0;
+        sfondoDock.svuotaSfondoLente();
         applicaVetroCentro();
     }
     if (pannello) ShowWindow(pannello, SW_HIDE);
@@ -360,10 +370,10 @@ inline auto Motore::nascondiPannello() -> void {
     if (pannelloTipo != P_NESSUNO) { pannelloChiuso = pannelloTipo; pChiusoT = adesso(); }
     if (registro && pannelloTipo != P_NESSUNO) { char b[80]; snprintf(b, 80, "pannello %d nascosto%s", pannelloTipo, pChiusura ? " (fine chiusura)" : ""); scrivi(b); }
     pannelloTipo = P_NESSUNO; pChiusura = false; pAnimazione = false; pDirty = false;
+    aggiornaTimerBordo();
     pDissolvi = 0; pOpContenuto = 1;
     dirty = true;   // pannello chiuso: il dock puo' tornare giu' (se deve)
     phVis = 0; phVel = 0; tVista = -1; vistaPrima = P_NESSUNO;
-    posDietro = posObj = 0; gira = false; davanti = true; chiudiAlle = -1;
 }
 
 // k = 0..1 (apertura). Il centro di controllo nasce piccolo sopra la sua pillola e cresce (senza piegarsi), le
@@ -371,39 +381,112 @@ inline auto Motore::nascondiPannello() -> void {
 // mentre torna davanti gira larga da sinistra. Il vetro copre esattamente il contenuto trasformato.
 inline auto Motore::allineaPannelloAlDock() -> void {
     if (IsRectEmpty(&baseVetroCentro)) return;
+    const RECT prima = rettPannello;
     const LONG sinistra = std::max(schermo.left, baseVetroCentro.left);
     const LONG destra = std::min(schermo.right, baseVetroCentro.right);
-    const LONG massimo = std::min(LONG(larghezzaSuperficieCentro), schermo.right-schermo.left);
-    const LONG larghezza = std::min(massimo, std::max(destra - sinistra, (LONG)PWMAX) + LONG(std::lround(extraImpostazioni)));
+    const LONG massimo = std::min(LONG(larghezzaSuperficieCentro), schermo.right - schermo.left - 16);
+    LONG larghezza = 0;
+    if (centroSeparato) {
+        // Dock lungo: il Centro prende una misura compatta, e aprendo le Impostazioni si allarga e sale verso l'alto!
+        const float baseIdeale = std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi));
+        larghezza = std::min(massimo, LONG(std::lround(baseIdeale + extraImpostazioni)));
+        const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi + salitaImpostazioni);
+        const LONG altoAtt = rettPannello.bottom - rettPannello.top;
+        if (lato == 1) {
+            rettPannello.top = std::min(schermo.bottom - 8 - altoAtt, baseVetroCentro.bottom + staccoSplit);
+            rettPannello.bottom = rettPannello.top + altoAtt;
+        } else {
+            rettPannello.bottom = std::max(schermo.top + 8 + altoAtt, baseVetroCentro.top - staccoSplit);
+            rettPannello.top = rettPannello.bottom - altoAtt;
+        }
+    } else {
+        larghezza = std::min(massimo, std::max(destra - sinistra, (LONG)PWMAX) + LONG(std::lround(extraImpostazioni)));
+    }
     const LONG x = std::clamp(sinistra + (destra - sinistra - larghezza) / 2,
-                              schermo.left, std::max(schermo.left, schermo.right - larghezza));
-    if (rettPannello.left == x && rettPannello.right == x + larghezza) return;
-    rettPannello.left = metaVetroCentro.left = x;
-    rettPannello.right = metaVetroCentro.right = x + larghezza;
+                              schermo.left + 8, std::max(schermo.left + 8, schermo.right - larghezza - 8));
+    rettPannello.left = x;
+    rettPannello.right = x + larghezza;
+    metaVetroCentro = rettPannello;
     PW = float(larghezza);
-    pDirty = true;
+    if (!EqualRect(&prima, &rettPannello)) pDirty = true;
 }
 
 inline auto Motore::posizionaPannello(double k) -> void {
-    if (slotCorrente == 0 && centroDalDock) {
+    if (centroDalDock) {
         if (!verticale()) allineaPannelloAlDock();
         else {
-            LONG w = std::min(LONG(larghezzaSuperficieCentro),LONG(std::round(PWMAX * scalaLato) + std::round(extraImpostazioni)));
-            if (lato == 2) rettPannello.right = std::min(schermo.right,rettPannello.left+w);
-            else rettPannello.left = std::max(schermo.left,rettPannello.right-w);
-            PW = float(rettPannello.right-rettPannello.left);
+            const float baseW = centroSeparato ? std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi))
+                                               : std::round(PWMAX * scalaLato);
+            LONG w = std::min(LONG(larghezzaSuperficieCentro), LONG(baseW + std::round(extraImpostazioni)));
+            const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi + salitaImpostazioni);
+            if (lato == 2) {
+                if (centroSeparato) rettPannello.left = baseVetroCentro.right + staccoSplit;
+                rettPannello.right = std::min(schermo.right - 8, rettPannello.left + w);
+            } else {
+                if (centroSeparato) rettPannello.right = baseVetroCentro.left - staccoSplit;
+                rettPannello.left = std::max(schermo.left + 8, rettPannello.right - w);
+            }
+            if (centroSeparato) {
+                const LONG altoAtt = rettPannello.bottom - rettPannello.top;
+                LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - altoAtt) / 2;
+                top = std::clamp(top, schermo.top + 8, std::max(schermo.top + 8, schermo.bottom - altoAtt - 8));
+                rettPannello.top = top;
+                rettPannello.bottom = top + altoAtt;
+            }
+            PW = float(rettPannello.right - rettPannello.left);
         }
         const RECT& r = rettPannello;
         metaVetroCentro = r;
         aperturaVetroCentro = k;
         applicaVetroCentro();
         SetWindowPos(pannello, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        // I comandi restano a grandezza naturale. Entrano quando il vetro li ha raggiunti.
-        const float u = float(std::clamp((k-.64)/.36, 0., 1.));
-        effettoP->SetOpacity(u*u*(3-2*u)*pOpContenuto);
-        visualP->SetTransform(D2D1::Matrix3x2F::Identity());
-        visualP->SetClip(D2D1::RectF(float(std::max(0L,rettVetro.left-r.left)), float(std::max(0L,rettVetro.top-r.top)),
-                                     float(std::max(0L,rettVetro.right-r.left)), float(std::max(0L,rettVetro.bottom-r.top))));
+        // Opacita' del contenuto:
+        // - Modalita' separata in 6 passaggi: invisibile nei passaggi 1..3 (k <= 0.42), inizia a intravedersi nel passaggio 4
+        //   (0.42..0.75, clessidra attaccata) fino al ~52%, e raggiunge il 100% nei passaggi 5..6 (goccia e separazione).
+        // - Modalita' corta unita: entra quando il vetro li ha raggiunti (k >= 0.64).
+        float opIngresso = 0.0f;
+        if (centroSeparato) {
+            if (k > 0.42 && k < 0.75) {
+                const float t4 = float((k - 0.42) / (0.75 - 0.42));
+                opIngresso = 0.52f * (t4 * t4 * (3.0f - 2.0f * t4));
+            } else if (k >= 0.75) {
+                const float t5 = float(std::clamp((k - 0.75) / 0.21, 0.0, 1.0));
+                opIngresso = 0.52f + 0.48f * (t5 * t5 * (3.0f - 2.0f * t5));
+            }
+        } else {
+            const float u = float(std::clamp((k - 0.64) / 0.36, 0.0, 1.0));
+            opIngresso = u * u * (3.0f - 2.0f * u);
+        }
+        effettoP->SetOpacity(opIngresso * pOpContenuto);
+        if (vetroComposto && sfondoDock.modalitaLiquidaAttiva()) {
+            const D2D1_RECT_F bolla = vetroliquido::rettangoloBolla(ultimeCostantiLiquide);
+            const float ox = float(origineScenaLiquida.x - r.left);
+            const float oy = float(origineScenaLiquida.y - r.top);
+            const D2D1_RECT_F bPann = {bolla.left + ox, bolla.top + oy, bolla.right + ox, bolla.bottom + oy};
+            if (centroSeparato && k < 0.995) {
+                // Il contenuto sale e si scala dolcemente insieme al cuore della bolla superiore (niente teste tagliate nella fase 4!)
+                const float pw = std::max(1.0f, float(r.right - r.left));
+                const float ph = std::max(1.0f, float(r.bottom - r.top));
+                const float bw = std::max(1.0f, bPann.right - bPann.left);
+                const float bh = std::max(1.0f, bPann.bottom - bPann.top);
+                const float sc = std::clamp(std::min(bw / pw, bh / ph), 0.82f, 1.0f);
+                const float cxB = (bPann.left + bPann.right) * 0.5f;
+                const float cyB = (bPann.top + bPann.bottom) * 0.5f;
+                visualP->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, {pw * 0.5f, ph * 0.5f}) *
+                                      D2D1::Matrix3x2F::Translation(cxB - pw * 0.5f, cyB - ph * 0.5f));
+            } else {
+                visualP->SetTransform(D2D1::Matrix3x2F::Identity());
+            }
+            const float rientro = (k < 0.98) ? 2.0f * dpi : 0.0f;
+            visualP->SetClip(D2D1::RectF(std::max(0.0f, bPann.left + rientro),
+                                         std::max(0.0f, bPann.top + rientro),
+                                         std::max(0.0f, bPann.right - rientro),
+                                         std::max(0.0f, bPann.bottom - rientro)));
+        } else {
+            visualP->SetTransform(D2D1::Matrix3x2F::Identity());
+            visualP->SetClip(D2D1::RectF(float(std::max(0L,rettVetro.left-r.left)), float(std::max(0L,rettVetro.top-r.top)),
+                                         float(std::max(0L,rettVetro.right-r.left)), float(std::max(0L,rettVetro.bottom-r.top))));
+        }
         dcomp->Commit();
         return;
     }
@@ -411,9 +494,7 @@ inline auto Motore::posizionaPannello(double k) -> void {
     visualP->SetClip(static_cast<IDCompositionClip*>(nullptr));
     const float pw = (float)(r.right - r.left), ph = (float)(r.bottom - r.top);
     D2D1::Matrix3x2F m = D2D1::Matrix3x2F::Identity();
-    float tx = 0;
-    double alfa = std::min(1.0, k * 2.2);
-    {   // nasce piccolo sopra l'icona del centro di controllo nel dock e cresce (senza piegarsi)
+    const double alfa = std::min(1.0, k * 2.2);
     {   // nasce piccolo accanto all'icona del centro di controllo nel dock e cresce (senza piegarsi), dal bordo verso il dock
         const float s = (float)(0.10 + 0.90 * k);
         const RECT ic = aSchermo(rettCentro());
@@ -421,18 +502,10 @@ inline auto Motore::posizionaPannello(double k) -> void {
         const D2D1_POINT_2F p = lato == 1 ? D2D1_POINT_2F{ax, 0} : lato == 2 ? D2D1_POINT_2F{0, ay} : lato == 3 ? D2D1_POINT_2F{pw, ay} : D2D1_POINT_2F{ax, ph};
         m = D2D1::Matrix3x2F::Scale(s, s, p);
     }
-    }
-    const float pd = (float)(posDietro * posDietro * (3 - 2 * posDietro));
-    const float sb = 1 - 0.06f * pd;
-    m = m * D2D1::Matrix3x2F::Scale(sb, sb, {pw / 2, ph / 2});
-    tx += -40 * dpi * pd;
-    if (gira) tx += -(float)(pw * 0.62 * std::sin(M_PI * posDietro));
-    alfa *= 1 - 0.18 * pd;
-    const int x = r.left + (int)std::lround(tx);
-    SetWindowPos(pannello, nullptr, x, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowPos(pannello, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
     visualP->SetTransform(m);
     const D2D1_POINT_2F a = m.TransformPoint({0, 0}), b = m.TransformPoint({pw, ph});
-    SetWindowPos(vetroPannello, nullptr, x + (int)std::lround(a.x), r.top + (int)std::lround(a.y),
+    SetWindowPos(vetroPannello, nullptr, r.left + (int)std::lround(a.x), r.top + (int)std::lround(a.y),
                  std::max(1, (int)std::lround(b.x - a.x)), std::max(1, (int)std::lround(b.y - a.y)), SWP_NOACTIVATE | SWP_NOZORDER);
     SetLayeredWindowAttributes(vetroPannello, 0, (BYTE)std::lround(std::clamp(alfa, 0.0, 1.0) * 255), LWA_ALPHA);
     effettoP->SetOpacity((float)std::clamp(alfa, 0.0, 1.0) * pOpContenuto);   // (pOpContenuto: vedi cediPannello)
@@ -443,21 +516,27 @@ inline auto Motore::posizionaPannello(double k) -> void {
 inline auto Motore::renderPannello() -> bool {
     const double ora = adesso();
     double k;
-    const bool posaInMoto = posDietro != posObj || chiudiAlle > 0;
     if (pDissolvi != 0) {   // passaggio alle impostazioni o ritorno: fermo e grande, cambia solo il contenuto
         const double x = std::clamp((ora - pDissT0) / 0.15, 0.0, 1.0);
         pOpContenuto = (float)(pDissolvi > 0 ? 1 - std::pow(1 - x, 3) : 1 - x);
-        k = 1; pAnimazione = x < 1 || posaInMoto;
+        k = 1; pAnimazione = x < 1;
         if (x >= 1 && pDissolvi < 0) { nascondiPannello(); return false; }
         if (x >= 1) pDissolvi = 0;
     } else if (!pChiusura) {
         // (niente rimbalzo oltre 1: il contenuto uscirebbe dalla sua finestra e verrebbe tagliato)
-        const double x = std::clamp((ora - pT0) / (centroDalDock ? 0.42 : 0.25), 0.0, 1.0);
-        k = 1 - std::pow(1 - x, 4);
-        pAnimazione = x < 1 || posaInMoto;
+        const double x = std::clamp((ora - pT0) / durataAperturaCentro(), 0.0, 1.0);
+        const double esp = (centroDalDock && centroSeparato) ? 1.85 : 4.0;
+        k = 1.0 - std::pow(1.0 - x, esp);
+        pAnimazione = x < 1;
     } else {
-        const double x = std::clamp((ora - pT0) / 0.17, 0.0, 1.0);
-        k = 1 - x * x; pAnimazione = x < 1 || posaInMoto;
+        const double x = std::clamp((ora - pT0) / durataChiusuraCentro(), 0.0, 1.0);
+        if (centroDalDock) {
+            const double esp = centroSeparato ? 1.85 : 4.0;
+            k = 1.0 - std::pow(x, esp);   // esatto film all'incontrario con la stessa velocita' dell'apertura!
+        } else {
+            k = 1.0 - x * x;
+        }
+        pAnimazione = x < 1;
         if (x >= 1) { nascondiPannello(); return false; }
     }
     // altezza: va verso quella della vista con una molla appena morbida (il bordo dal lato del dock resta fermo)
@@ -467,10 +546,14 @@ inline auto Motore::renderPannello() -> bool {
     if (rettPannello.bottom - rettPannello.top != alto) {   // (col dock in alto resta fermo il bordo in alto, sotto il dock)
         if (lato == 1) rettPannello.bottom = rettPannello.top + alto; else rettPannello.top = rettPannello.bottom - alto;
     }
-    if (slotCorrente == 0 && centroDalDock && molla(extraImpostazioni,velocitaExtraImpostazioni,
-            paginaImpostazioni ? extraImpostazioniObiettivo : 0, 230, 1.0, .1)) pAnimazione = true;
+    if (centroDalDock) {
+        if (molla(extraImpostazioni, velocitaExtraImpostazioni,
+                  paginaImpostazioni ? extraImpostazioniObiettivo : 0.0, 220, 0.96, 0.1)) pAnimazione = true;
+        if (molla(salitaImpostazioni, velocitaSalitaImpostazioni,
+                  (paginaImpostazioni && centroSeparato) ? salitaImpostazioniObiettivo : 0.0, 210, 0.96, 0.1)) pAnimazione = true;
+    }
     posizionaPannello(k); pK = k;
-    if (paginaImpostazioni && slotCorrente == 0 && adattaPaginaImpostazioni) adattaPaginaImpostazioni();
+    if (paginaImpostazioni && adattaPaginaImpostazioni) adattaPaginaImpostazioni();
 
     // cambio di vista in corso: 0..1
     double e = 1;
@@ -480,8 +563,13 @@ inline auto Motore::renderPannello() -> bool {
         if (x >= 1) { tVista = -1; vistaPrima = P_NESSUNO; } else pAnimazione = true;
     }
 
-    const bool scuro = temaScuro();
-    const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f);
+    // Nel vetro del dock: chiaro o scuro come il vetro (vetroScuro: anche col colore del dock scelto a mano), sfumando al
+    // cambio di tema; col vetro suo (aperto da fuori): come il tema, che e' quello del suo vetro di Windows
+    const double kv = centroDalDock ? kScuroVetro() : (temaScuro() ? 1.0 : 0.0);
+    const bool scuro = kv > 0.5;
+    auto inchiostro = [](bool s) { return s ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f); };
+    const D2D1_COLOR_F ink = inchiostro(scuro);
+    if (kv > 0 && kv < 1) pAnimazione = true;
     dc->SetTarget(bersaglioP);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -489,13 +577,27 @@ inline auto Motore::renderPannello() -> bool {
     if (!centroDalDock) disegnaFondo({0.5f, 0.5f, PW - 0.5f, hv - 0.5f}, scuro);
     elementi.clear();
     dc->PushAxisAlignedClip({0, 0, PW, hv}, D2D1_ANTIALIAS_MODE_ALIASED);
-    if (paginaImpostazioni && slotCorrente == 0 && dipingiImpostazioni) {
-        // (opacita' che segue l'allargamento; senza spazio per allargarsi le impostazioni compaiono subito)
+    if (paginaImpostazioni && dipingiImpostazioni) {
         const float u = extraImpostazioniObiettivo > 1 ? std::clamp(float(extraImpostazioni) / extraImpostazioniObiettivo, 0.f, 1.f) : 1.f;
-        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                      D2D1::IdentityMatrix(),u),nullptr);
-        dipingiImpostazioni(dc,pennello,coloreAuto ? scuro : fondoScuro);
-        dc->PopLayer();
+        const float opImp = std::clamp((u - 0.12f) / 0.88f, 0.0f, 1.0f);
+        if (opImp > 0.005f) {
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                          D2D1::IdentityMatrix(), opImp * opImp * (3.0f - 2.0f * opImp)), nullptr);
+            dipingiImpostazioni(dc, pennello, coloreAuto ? scuro : fondoScuro);
+            dc->PopLayer();
+        }
+    }
+    else if (tVista < 0 && kv > 0 && kv < 1) {
+        // cambio di tema: la vista coi colori di prima sfuma in quella coi colori nuovi, insieme al vetro (prima un taglio
+        // netto). Gli elementi cliccabili si aggiungono due volte, uguali: per 0,35 s non cambia niente
+        const float s = (float)(kv * kv * (3 - 2 * kv));
+        for (int i = 0; i < 2; i++) {
+            const float a = i ? s : 1 - s;
+            if (a < 0.01f) continue;
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), a), nullptr);
+            disegnaVista(pannelloTipo, PH, i == 1, inchiostro(i == 1), D2D1::Matrix3x2F::Identity());
+            dc->PopLayer();
+        }
     }
     else if (tVista < 0) disegnaVista(pannelloTipo, PH, scuro, ink, D2D1::Matrix3x2F::Identity());
     else {
@@ -572,7 +674,7 @@ inline auto Motore::renderPannello() -> bool {
 inline auto Motore::disegnaVista(int tipo, float h, bool scuro, D2D1_COLOR_F ink, const D2D1::Matrix3x2F& t) -> void {
     const float phSalvato = PH;
     PH = h; baseVista = t; dc->SetTransform(t);
-    const float s = (slotCorrente == 0 && centroDalDock) ? scalaLato : 1.0f;
+    const float s = centroDalDock ? scalaLato : 1.0f;
     if (tipo == P_CONTROLLO && s > 1.001f) {
         // Dock ai lati: il centro di controllo disegnato alla sua misura naturale e ingrandito di s (testi e simboli
         // restano nitidi: Direct2D li disegna gia' scalati). Se l'altezza avanza (s al massimo) si divide sopra e sotto.
@@ -638,13 +740,9 @@ inline auto Motore::disegnaTesta(int tipo, bool scuro, D2D1_COLOR_F ink) -> void
 
 inline auto Motore::aggiungi(const D2D1_RECT_F& r, Azione a, int indice) -> int { elementi.push_back({r, a, indice}); return (int)elementi.size() - 1; }
 
-// Menu sopra una scheda. Durante il suo ciclo dei messaggi l'altra scheda puo' ricevere messaggi e scambiare i
-// membri dei pannelli (usa): alla fine si torna sulla scheda di partenza
+// Menu sopra il pannello del centro di controllo
 inline auto Motore::menuScheda(const std::vector<menu::Voce>& v, POINT pt, HWND h) -> UINT {
-    const int s = slotCorrente;
-    const UINT r = menu::mostra(v, pt, h);
-    usa(s);
-    return r;
+    return menu::mostra(v, pt, h);
 }
 
 // sfondo morbido dell'elemento sotto il mouse (e piu' scuro mentre e' premuto)
@@ -662,7 +760,9 @@ inline auto Motore::evidenzia(int e, const D2D1_RECT_F& r, bool scuro, float rag
 }
 
 inline auto Motore::scrivi(const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r) -> void {
-    dc->DrawText(s.c_str(), (UINT32)s.size(), f, r, pennello, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    // (in arabo il testo latino delle app, dei file e delle notifiche si isola: vedi testi::latino)
+    const std::wstring v = testi::latino(s);
+    dc->DrawText(v.c_str(), (UINT32)v.size(), f, r, pennello, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 inline auto Motore::chevronDestra(float x, float cy) -> void { linea(-2, -4, 2, 0, x, cy, 1.8f); linea(2, 0, -2, 4, x, cy, 1.8f); }
@@ -775,15 +875,12 @@ inline auto Motore::rileggiMixer() -> void {
     const std::wstring prima = firma();
     mix.leggi();
     const bool cambiata = firma() != prima;
-    const int s = slotCorrente;
-    usa(0);
     if (pannelloTipo == P_MIXER && !pChiusura) {
         const float nuova = altezzaVista(P_MIXER);
         if (nuova != PH) { PH = nuova; pAnimazione = true; }
         if (cambiata) { pSopra = pPremuto = -1; trascinaMixer = -1; elementi.clear(); }
         pDirty = true;
     }
-    usa(s);
 }
 
 inline auto Motore::mixerDaMouse(float x) -> void {
@@ -938,7 +1035,7 @@ inline auto Motore::menuUscite(const D2D1_RECT_F& r) -> void {
     const UINT s = menuScheda(voci, pt, pannello);
     if (s == 1000) { chiudiPannello(); apriPagina(L"ms-settings:sound"); }
     else if (s == 1001) { chiudiPannello(); apriPagina(L"ms-settings:apps-volume"); }
-    else if (s >= 1 && s <= lista.size()) { sistema::Sistema::impostaUscita(lista[s - 1].id); leggiUscita(); leggiVolume(); rileggiMixer(); dirty = true; }
+    else if (s >= 1 && s <= lista.size()) { sistema::Sistema::impostaUscita(lista[s - 1].id); agganciaVolumeAudio(); leggiUscita(); leggiVolume(); rileggiMixer(); }
 }
 
 inline auto Motore::disegnaMixer(bool scuro, D2D1_COLOR_F ink) -> void {
@@ -1129,7 +1226,6 @@ inline auto Motore::notificheLette() -> void {
     if (vecchia) return;
     letteN = true;
     if (registro) { char b[80]; snprintf(b, 80, "notifiche lette: %zu (in %llu ms)", listaN.size(), GetTickCount64() - chiestaN); scrivi(b); }
-    usa(0);
     if (pannelloTipo != P_NOTIFICHE || pChiusura) return;
     const float nuova = altezzaVista(P_NOTIFICHE);
     if (nuova != PH) { PH = nuova; pAnimazione = true; }
@@ -1341,9 +1437,9 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
     // tieni sveglio e non disturbare (comodita.h): il clic apre il menu delle durate
     y += th + tg;
     piastrella({16 * dpi, y, 16 * dpi + mezzo, y + th}, A_SVEGLIO, comodita::sveglio(), testi::t(L"Non dormire", L"Keep awake"),
-               comodita::descrivi(comodita::stato().svegliaFino), scuro, ink);
+               comodita::descrivi(comodita::stato().svegliaFino, comodita::stato().svegliaOra), scuro, ink);
     piastrella({16 * dpi + mezzo + 10 * dpi, y, PW - 16 * dpi, y + th}, A_SILENZIO, comodita::silenzio(), testi::t(L"Silenzioso", L"Silent"),
-               comodita::descrivi(comodita::stato().silenzioFino), scuro, ink);
+               comodita::descrivi(comodita::stato().silenzioFino, comodita::stato().silenzioOra), scuro, ink);
     // timer e microfono (sensori.h): il clic apre un menu
     y += th + tg;
     {
@@ -1438,16 +1534,7 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
                 dc->DrawRoundedRectangle({{cx - w, cy - h, cx + w - 2 * dpi, cy + h}, 2 * dpi, 2 * dpi}, pennello, 1.4f * dpi);
                 dc->FillRoundedRectangle({{cx + w - 1 * dpi, cy - 2 * dpi, cx + w + 1 * dpi, cy + 2 * dpi}, 0.8f * dpi, 0.8f * dpi}, pennello);
                 if (se.inCarica) {   // fulmine
-                    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* k = nullptr;
-                    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k))) {
-                        k->BeginFigure({cx + 1.5f * dpi, cy - 4.5f * dpi}, D2D1_FIGURE_BEGIN_FILLED);
-                        const D2D1_POINT_2F p[] = {{cx - 3 * dpi, cy + 0.8f * dpi}, {cx - 0.2f * dpi, cy + 0.8f * dpi}, {cx - 1.5f * dpi, cy + 4.5f * dpi},
-                                                   {cx + 3 * dpi, cy - 0.8f * dpi}, {cx + 0.2f * dpi, cy - 0.8f * dpi}};
-                        k->AddLines(p, 5); k->EndFigure(D2D1_FIGURE_END_CLOSED); k->Close();
-                        dc->FillGeometry(g, pennello);
-                    }
-                    if (k) k->Release();
-                    if (g) g->Release();
+                    disegnaGeo(geoFulmine.Get(), cx, cy);
                 } else {             // carica dentro la pila
                     const float l = (2 * w - 5 * dpi) * vb;
                     dc->FillRoundedRectangle({{cx - w + 1.5f * dpi, cy - h + 1.5f * dpi, cx - w + 1.5f * dpi + l, cy + h - 1.5f * dpi}, 1 * dpi, 1 * dpi}, pennello);
@@ -1470,23 +1557,35 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
 
     // uscita audio
     y += sh + 6 * dpi + ex * 0.22f;
-    const D2D1_RECT_F ru = {8 * dpi, y, PW * .52f, y + 32 * dpi};
+    // (il tasto del risparmio energia e' un quadrato con la foglia, a destra: il resto della riga va all'uscita audio,
+    // il cui nome prima si tagliava presto; la scritta "Risparmio energia" occupava meta' riga, richiesta dell'utente)
+    // (con due o piu' tastiere in Windows, a sinistra della foglia un quadrato uguale con la sigla della tastiera: clic
+    // la successiva, tasto destro l'elenco; vedi aggiornaLingua in dock.h)
+    const float latoEnergia = 32 * dpi;
+    const bool conLingua = lingue.size() > 1;
+    const D2D1_RECT_F ru = {8 * dpi, y, PW - 16 * dpi - 6 * dpi - latoEnergia - (conLingua ? latoEnergia + 6 * dpi : 0), y + 32 * dpi};
     evidenzia(aggiungi(ru, A_AUDIO, 0), ru, scuro, 6 * dpi);
     pennello->SetColor({ink.r, ink.g, ink.b, ink.a * 0.62f});
     scrivi(testi::t(L"Uscita", L"Output"), fmtSotto, {16 * dpi, y, 76 * dpi, y + 32 * dpi});
     pennello->SetColor(ink);
     scrivi(nomeUscita.empty() ? std::wstring(testi::t(L"Nessun dispositivo", L"No device")) : nomeUscita, fmtVoce, {56 * dpi, y, ru.right - 24 * dpi, ru.bottom});
     chevronDestra(ru.right - 12 * dpi, y + 16 * dpi);
-    const D2D1_RECT_F re = {ru.right + 6*dpi, y, PW - 16*dpi, ru.bottom};
+    const D2D1_RECT_F re = {PW - 16*dpi - latoEnergia, y, PW - 16*dpi, ru.bottom};
     const bool risparmio = risparmioEnergiaAttivo();
     pennello->SetColor(risparmio ? D2D1::ColorF(.1f,.65f,.32f,.30f) :
                       D2D1::ColorF(ink.r,ink.g,ink.b,.08f));
     dc->FillRoundedRectangle({re,8*dpi,8*dpi},pennello);
     evidenzia(aggiungi(re, A_RISPARMIO, 0),re,scuro,8*dpi);
-    const auto testoEnergia = risparmio ? L"Risparmio energia ✓" : L"Risparmio energia";
-    const auto testoEnergy = risparmio ? L"Energy saver ✓" : L"Energy saver";
     pennello->SetColor(ink);
-    scrivi(testi::t(testoEnergia,testoEnergy),fmtNome,re);
+    simboloFoglia((re.left + re.right) / 2, (re.top + re.bottom) / 2, risparmio);
+    if (conLingua) {
+        const D2D1_RECT_F rl = {re.left - 6 * dpi - latoEnergia, y, re.left - 6 * dpi, ru.bottom};
+        pennello->SetColor(D2D1::ColorF(ink.r, ink.g, ink.b, .08f));
+        dc->FillRoundedRectangle({rl, 8 * dpi, 8 * dpi}, pennello);
+        evidenzia(aggiungi(rl, A_LINGUA, 0), rl, scuro, 8 * dpi);
+        pennello->SetColor(ink);
+        scrivi(siglaLingua, fmtNome, rl);
+    }
 
     // scorciatoie tonde
     y += 32 * dpi + 10 * dpi + ex * 0.22f;
@@ -1691,7 +1790,8 @@ inline auto Motore::disegnaWidget(bool scuro, D2D1_COLOR_F ink) -> void {
         pennello->SetColor(ink);
         // due righe al massimo: quello che non entra finisce con i puntini
         IDWriteTextLayout* lay = nullptr;
-        if (SUCCEEDED(fdw->CreateTextLayout(nz.titolo.c_str(), (UINT32)nz.titolo.size(), fmtNotizia, PW - 2 * m - 44 * dpi, 34 * dpi, &lay))) {
+        const std::wstring titoloN = testi::latino(nz.titolo);   // (in arabo il titolo latino si isola)
+        if (SUCCEEDED(fdw->CreateTextLayout(titoloN.c_str(), (UINT32)titoloN.size(), fmtNotizia, PW - 2 * m - 44 * dpi, 34 * dpi, &lay))) {
             dc->DrawTextLayout({m, y + 6 * dpi}, lay, pennello, D2D1_DRAW_TEXT_OPTIONS_CLIP); lay->Release();
         }
         pennello->SetColor(tenue);
@@ -1775,8 +1875,7 @@ inline auto Motore::carattereCitta(wchar_t c) -> void {
             if (HANDLE g = GetClipboardData(CF_UNICODETEXT)) {
                 // (mai oltre il blocco: un testo senza terminatore faceva leggere memoria dopo la fine, S2)
                 if (const wchar_t* t = (const wchar_t*)GlobalLock(g)) {
-                    const size_t n = GlobalSize(g) / sizeof(wchar_t);
-                    for (size_t k = 0; k < n && t[k] && t[k] != L'\r' && t[k] != L'\n' && wTesto.size() < 60; k++) if (t[k] >= 32) wTesto += t[k];
+                    testi::primaRiga(t, GlobalSize(g) / sizeof(wchar_t), wTesto, 60);
                     GlobalUnlock(g);
                 }
             }
@@ -1900,14 +1999,7 @@ inline auto Motore::simboloTimer(float cx, float cy) -> void {
 inline auto Motore::simboloMicrofono(float cx, float cy, bool) -> void {
     const float d = dpi;
     dc->FillRoundedRectangle({{cx - 3.5f * d, cy - 9 * d, cx + 3.5f * d, cy + 2 * d}, 3.5f * d, 3.5f * d}, pennello);
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        s->BeginFigure({cx - 6.5f * d, cy - 1 * d}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddArc(D2D1::ArcSegment({cx + 6.5f * d, cy - 1 * d}, {6.5f * d, 6.5f * d}, 0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.5f * d, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoArcoMic.Get(), cx, cy, 1.5f * d);
     linea(0, 5.5f, 0, 9, cx, cy, 1.5f);
     if (sensori::Sensori::io().micMuto) linea(-7, -8, 7, 8, cx, cy, 1.6f);
 }
@@ -1922,33 +2014,12 @@ inline auto Motore::simboloCaffe(float cx, float cy) -> void {
 }
 
 inline auto Motore::simboloLuna(float cx, float cy) -> void {
-    // falce: un cerchio meno un cerchio spostato in alto a destra
-    const float r = 7.5f * dpi;
-    ID2D1EllipseGeometry *a = nullptr, *b = nullptr; ID2D1PathGeometry* g = nullptr;
-    f2d->CreateEllipseGeometry({{cx, cy}, r, r}, &a);
-    f2d->CreateEllipseGeometry({{cx + 4.5f * dpi, cy - 3.5f * dpi}, r * 0.85f, r * 0.85f}, &b);
-    ID2D1GeometrySink* s = nullptr;
-    if (a && b && SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        a->CombineWithGeometry(b, D2D1_COMBINE_MODE_EXCLUDE, nullptr, s);
-        s->Close(); s->Release();
-        dc->FillGeometry(g, pennello);
-    }
-    for (IUnknown* o : std::initializer_list<IUnknown*>{a, b, g}) if (o) o->Release();
+    disegnaGeo(geoLuna.Get(), cx, cy);
 }
 
 // goccia: il simbolo di FluidWin
 inline auto Motore::simboloGoccia(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr;
-    if (FAILED(f2d->CreatePathGeometry(&g))) return;
-    ID2D1GeometrySink* s = nullptr;
-    if (FAILED(g->Open(&s))) { g->Release(); return; }
-    const float r = 6 * dpi;
-    s->BeginFigure({cx, cy - 10 * dpi}, D2D1_FIGURE_BEGIN_FILLED);
-    s->AddBezier(D2D1::BezierSegment({cx + 2 * dpi, cy - 6 * dpi}, {cx + r, cy - 2 * dpi}, {cx + r, cy + 2.5f * dpi}));
-    s->AddArc(D2D1::ArcSegment({cx - r, cy + 2.5f * dpi}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
-    s->AddBezier(D2D1::BezierSegment({cx - r, cy - 2 * dpi}, {cx - 2 * dpi, cy - 6 * dpi}, {cx, cy - 10 * dpi}));
-    s->EndFigure(D2D1_FIGURE_END_CLOSED); s->Close(); s->Release();
-    dc->FillGeometry(g, pennello); g->Release();
+    disegnaGeo(geoGoccia.Get(), cx, cy);
 }
 
 inline auto Motore::simboloSole(float cx, float cy) -> void {
@@ -1960,16 +2031,20 @@ inline auto Motore::simboloSole(float cx, float cy) -> void {
 }
 
 inline auto Motore::simboloEnergia(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        const float r = 7 * dpi, a0 = -(float)M_PI / 2 + 0.65f, a1 = -(float)M_PI / 2 - 0.65f;
-        s->BeginFigure({cx + r * std::cos(a0), cy + r * std::sin(a0)}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddArc(D2D1::ArcSegment({cx + r * std::cos(a1), cy + r * std::sin(a1)}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
-        s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.9f * dpi, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoArcoEnergia.Get(), cx, cy, 1.9f * dpi);
     linea(0, -9, 0, -2, cx, cy, 1.9f);
+}
+
+// foglia del risparmio energia: contorno e nervatura che continua nel gambo; acceso, anche piena (leggera)
+inline auto Motore::simboloFoglia(float cx, float cy, bool acceso) -> void {
+    if (acceso && geoFoglia) {
+        const D2D1_COLOR_F c = pennello->GetColor();
+        pennello->SetColor({c.r, c.g, c.b, c.a * 0.35f});
+        disegnaGeo(geoFoglia.Get(), cx, cy);
+        pennello->SetColor(c);
+    }
+    disegnaGeo(geoFoglia.Get(), cx, cy, 1.6f * dpi);
+    linea(-8.5f, 8.5f, 3, -3, cx, cy, 1.6f);
 }
 
 inline auto Motore::simboloIngranaggio(float cx, float cy) -> void {
@@ -1983,21 +2058,7 @@ inline auto Motore::simboloIngranaggio(float cx, float cy) -> void {
 
 // campanella delle notifiche: cupola, bordo in basso e batacchio
 inline auto Motore::simboloCampana(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        const float d = dpi;
-        s->BeginFigure({cx - 7.5f * d, cy + 4.5f * d}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddLine({cx - 6 * d, cy + 2.5f * d});
-        s->AddLine({cx - 6 * d, cy - 1.5f * d});
-        s->AddArc({{cx + 6 * d, cy - 1.5f * d}, {6 * d, 6.5f * d}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL});
-        s->AddLine({cx + 6 * d, cy + 2.5f * d});
-        s->AddLine({cx + 7.5f * d, cy + 4.5f * d});
-        s->AddLine({cx - 7.5f * d, cy + 4.5f * d});
-        s->EndFigure(D2D1_FIGURE_END_CLOSED);
-        s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.9f * d, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoCampana.Get(), cx, cy, 1.9f * dpi);
     linea(-2.2f, 7.2f, 2.2f, 7.2f, cx, cy, 2.0f);
     linea(0, -8.6f, 0, -7.6f, cx, cy, 2.0f);
 }
@@ -2171,14 +2232,11 @@ inline auto Motore::leggiAppSfondo() -> void {
         for (auto& a : *ris) a.icona = iconaSfondo(a.exe, nullptr, a.chiaveReg.c_str());
         appSfondo = std::move(*ris);
         // pannello aperto: si allunga o si accorcia con le righe di icone (il bordo in basso resta fermo)
-        const int s = slotCorrente;
-        usa(0);
         if (pannelloTipo == P_SFONDO && !pChiusura) {
             const float nuova = altezzaVista(P_SFONDO);
             if (nuova != PH) { PH = nuova; pAnimazione = true; }   // con la molla, dal bordo in basso
             pSopra = pPremuto = -1; evidP.clear(); pDirty = true;
         }
-        usa(s);
     });
 }
 
@@ -2227,7 +2285,7 @@ inline auto Motore::elencaAppSfondo() -> std::vector<AppSfondo> {
             else if (exe.find(L"securityhealthsystray") != std::wstring::npos) a.avvio = L"windowsdefender:";
             else if (exe.rfind(dirWin, 0) == 0) a.avvio = L"";                    // componenti di Windows: pannello nativo
             else if (exe.find(L"\\windowsapps\\") != std::wstring::npos) a.avvio = avvioPacchetto(exe);
-            else a.avvio = exe;
+            else a.avvio = percorsoVero(exe);   // (le maiuscole vere: G-Helper le confronta, #39; qui siamo nel thread)
             nuove.push_back(std::move(a));
         }
         RegCloseKey(k);
@@ -2251,12 +2309,11 @@ inline auto Motore::leggiUscita() -> void {
 }
 
 inline auto Motore::impostaVolume(float l, bool togliMuto) -> void {
-    IAudioEndpointVolume* v = volumeDispositivo();
-    if (!v) return;
-    v->SetMasterVolumeLevelScalar(std::clamp(l, 0.0f, 1.0f), nullptr);
-    if (togliMuto) v->SetMute(FALSE, nullptr);
-    v->Release();
-    leggiVolume(); dirty = true; pDirty = true;
+    if (!volumeAttivo) agganciaVolumeAudio();
+    if (!volumeAttivo) return;
+    volumeAttivo->SetMasterVolumeLevelScalar(std::clamp(l, 0.0f, 1.0f), nullptr);
+    if (togliMuto) volumeAttivo->SetMute(FALSE, nullptr);
+    leggiVolume(); pDirty = true;
 }
 
 inline auto Motore::volumeDaMouse(float x) -> void {
@@ -2277,8 +2334,8 @@ inline auto Motore::luminositaDaMouse(float x) -> void {
 // tema cambiato (dal centro di controllo o dalle Impostazioni): i vetri seguono il chiaro/scuro
 inline auto Motore::aggiornaTemaVetri() -> void {
     BOOL s = temaScuro(true);
-    for (HWND v : {vetro, vetroStato, vetroOra, vetroPannello, altra.vetroPannello, vetroLauncher}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
-    dirty = true; pDirty = true; altra.pDirty = true; lDirty = true;
+    for (HWND v : {vetro, vetroPannello, vetroLauncher}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
+    dirty = true; pDirty = true; lDirty = true;
 }
 
 inline auto Motore::apriPagina(const wchar_t* uri) -> void { ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL); }
@@ -2293,10 +2350,103 @@ inline auto Motore::apriAppSfondo(const AppSfondo& a) -> void {
     } else if (a.avvio.empty()) {
         pannelloWindows();
     } else {
-        const std::wstring dir = a.avvio.find(L'\\') != std::wstring::npos && a.avvio.rfind(L"shell:", 0) != 0
-                                 ? a.avvio.substr(0, a.avvio.find_last_of(L'\\')) : L"";
+        const std::wstring dir = cartellaDi(a.avvio);
         ShellExecuteW(nullptr, L"open", a.avvio.c_str(), nullptr, dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
     }
+}
+
+// FluidWin stesso (ha il suo Esci), Sicurezza di Windows e i componenti di Windows (si gestiscono dal loro pannello)
+// non si chiudono da qui
+inline auto Motore::chiudibile(const AppSfondo& a) -> bool {
+    return !a.avvio.empty() && a.avvio != L"*fluidwin" && a.avvio != L"windowsdefender:";
+}
+
+// processi con quell'eseguibile (percorso in minuscolo, come in elencaAppSfondo), solo nella sessione di FluidWin
+inline auto Motore::processiDi(const std::wstring& exe) -> std::vector<DWORD> {
+    std::vector<DWORD> r;
+    DWORD sessione = 0; ProcessIdToSessionId(GetCurrentProcessId(), &sessione);
+    HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (sn == INVALID_HANDLE_VALUE) return r;
+    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
+    if (Process32FirstW(sn, &pe)) do {
+        DWORD s = 0;
+        if (pe.th32ProcessID == GetCurrentProcessId() || !ProcessIdToSessionId(pe.th32ProcessID, &s) || s != sessione) continue;
+        if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)) {
+            wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
+            if (QueryFullProcessImageNameW(p, 0, b, &n) && minuscolo(b) == exe) r.push_back(pe.th32ProcessID);
+            CloseHandle(p);
+        }
+    } while (Process32NextW(sn, &pe));
+    CloseHandle(sn);
+    return r;
+}
+
+// Nel thread di lavoro (aspetta fino a qualche secondo). Gentile: a ogni finestra di primo livello dei processi
+// (anche nascoste: le app del vassoio vivono li') WM_QUERYENDSESSION e WM_ENDSESSION con ENDSESSION_CLOSEAPP, come fa
+// il Gestore riavvii di Windows quando un'app deve chiudersi, poi WM_CLOSE. Molte app del vassoio a WM_CLOSE da sole si
+// rimettono nel vassoio, ma all'uscita da Windows escono. Sempre con limite di tempo: un'app bloccata non ferma niente.
+// Forzata: TerminateProcess (come "Termina attivita'": quello che non e' salvato si perde; per questo e' il secondo passo)
+inline auto Motore::chiudiProcessi(const std::wstring& exe, bool forza) -> int {
+    const std::vector<DWORD> pid = processiDi(exe);
+    if (pid.empty()) return 0;
+    std::vector<HANDLE> attesa; bool negato = false;
+    for (const DWORD p : pid) {
+        HANDLE x = OpenProcess(SYNCHRONIZE | (forza ? PROCESS_TERMINATE : 0), FALSE, p);
+        if (!x) { negato = true; continue; }
+        if (forza && !TerminateProcess(x, 1)) negato = true;
+        if (attesa.size() < MAXIMUM_WAIT_OBJECTS) attesa.push_back(x); else CloseHandle(x);
+    }
+    if (!forza) {
+        struct Dati { const std::vector<DWORD>* pid; std::vector<HWND> fin; } d{&pid, {}};
+        EnumWindows([](HWND w, LPARAM l) -> BOOL {
+            auto* dd = reinterpret_cast<Dati*>(l);
+            DWORD p = 0; GetWindowThreadProcessId(w, &p);
+            if (std::find(dd->pid->begin(), dd->pid->end(), p) != dd->pid->end()) dd->fin.push_back(w);
+            return TRUE;
+        }, (LPARAM)&d);
+        const ULONGLONG fine = GetTickCount64() + 4000;   // (tante finestre nascoste: al massimo 4 s in tutto)
+        for (const HWND w : d.fin) {
+            if (GetTickCount64() > fine) break;
+            if (!IsWindow(w)) continue;
+            DWORD_PTR si = 0;
+            if (!SendMessageTimeoutW(w, WM_QUERYENDSESSION, 0, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 1000, &si)) {
+                if (GetLastError() == ERROR_ACCESS_DENIED) negato = true;   // (UIPI: app avviata come amministratore)
+                continue;
+            }
+            // (se rifiuta, per esempio con un documento da salvare, niente fine sessione: WM_CLOSE le fa chiedere)
+            if (si) SendMessageTimeoutW(w, WM_ENDSESSION, TRUE, ENDSESSION_CLOSEAPP, SMTO_ABORTIFHUNG, 1000, nullptr);
+            PostMessageW(w, WM_CLOSE, 0, 0);
+        }
+    }
+    if (!attesa.empty()) WaitForMultipleObjects((DWORD)attesa.size(), attesa.data(), TRUE, 3000);
+    for (const HANDLE x : attesa) CloseHandle(x);
+    if (processiDi(exe).empty()) return 0;
+    return negato ? 2 : 1;
+}
+
+inline auto Motore::chiudiAppSfondo(const std::wstring& exe, const std::wstring& nome, bool forza, HWND h) -> void {
+    if (lavoroChiusura || exe.empty()) return;
+    lavoroChiusura = true;
+    if (registro) { char b[400]; snprintf(b, 400, "in background: chiusura %s di %ls", forza ? "forzata" : "gentile", exe.c_str()); scrivi(b); }
+    auto esito = std::make_shared<int>(0);
+    inSottofondo([exe, forza, esito] { *esito = chiudiProcessi(exe, forza); }, [this, exe, nome, esito, h] {
+        lavoroChiusura = false;
+        if (registro) { char b[400]; snprintf(b, 400, "in background: %ls %s", exe.c_str(), *esito == 0 ? "chiusa" : *esito == 1 ? "ancora aperta" : "non si puo' chiudere"); scrivi(b); }
+        if (*esito == 0) sfondoResistenti.erase(exe); else sfondoResistenti.insert(exe);
+        leggiAppSfondo();   // (chiusa: sparisce dall'elenco)
+        // ancora aperta e pannello ancora qui: si chiede subito se forzare; a pannello chiuso lo offre il tasto destro
+        if (*esito == 0 || pannelloTipo != P_SFONDO || pChiusura || !IsWindow(h)) return;
+        POINT c; GetCursorPos(&c);
+        if (*esito == 2) {
+            menuScheda({menu::titolo(testi::t(L"Non si può chiudere: è avviata come amministratore", L"Can't close it: it runs as administrator")),
+                        menu::voce(testi::t(L"OK", L"OK"), 1)}, c, h);
+            return;
+        }
+        wchar_t t[300]; swprintf(t, 300, testi::t(L"%ls non si è chiusa", L"%ls didn't close"), testi::isola(nome).c_str());
+        const UINT s = menuScheda({menu::titolo(t), menu::voce(testi::t(L"Forza chiusura", L"Force quit"), 1),
+                                   menu::voce(testi::t(L"Lascia aperta", L"Leave it open"), 2)}, c, h);
+        if (s == 1) chiudiAppSfondo(exe, nome, true, h);
+    });
 }
 
 inline auto Motore::eseguiPannello(const Elemento& e) -> void {
@@ -2316,18 +2466,44 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             sistema::Sistema::impostaTema(!sistema::Sistema::temaScuro());
             aggiornaTemaVetri(); dirty = true; pDirty = true;
             break;
-        case A_FLUIDWIN: {   // le impostazioni crescono dal vetro del pannello (il contenuto qui svanisce sul posto)
+        case A_FLUIDWIN: {   // le impostazioni crescono dal vetro del pannello salendo e ingrandendosi per piena leggibilita'
             if (centroDalDock && mostraPaginaImpostazioni) {
                 paginaImpostazioni = true;
                 pDirty = pAnimazione = true;
-                const LONG spazio = lato == 2 ? schermo.right - rettPannello.left :
-                                   lato == 3 ? rettPannello.right - schermo.left : schermo.right - schermo.left;
-                // Larghezza: quanto basta perche' le impostazioni stiano alla loro misura (vedi Finestra::apri in
-                // impostazioni.h: sotto ~640 px a 100% rimpicciolivano testi e controlli, al 76% col pannello largo 472)
-                const LONG obiettivo = LONG(std::lround(std::max(PW + larghezzaExtraImpostazioni * dpi, LARGHEZZA_IMPOSTAZIONI * dpi)));
-                const LONG larghezzaEspansa = std::min({LONG(larghezzaSuperficieCentro), spazio, obiettivo});
-                extraImpostazioniObiettivo = float(std::max(0L, larghezzaEspansa - LONG(PW)));
-                mostraPaginaImpostazioni(pannello, larghezzaEspansa);
+                const int staccoBase = (int)std::lround(staccoCentroSeparato * dpi);
+                LONG spazioW = schermo.right - schermo.left - 16;
+                if (lato == 2) spazioW = schermo.right - (centroSeparato ? baseVetroCentro.right + staccoBase : rettPannello.left) - 16;
+                else if (lato == 3) spazioW = (centroSeparato ? baseVetroCentro.left - staccoBase : rettPannello.right) - schermo.left - 16;
+
+                // PW e' la larghezza del momento, con la parte delle impostazioni ancora in animazione (allinea/
+                // posizionaPannello): la base e' senza. Riaperte mentre tornavano al centro di controllo (Esc, poi
+                // subito il menu del dock) l'obiettivo si calcolava dalla larghezza a meta' e la pagina restava stretta
+                // di quel tanto (prova: 1062 invece di 1170 px)
+                const float pwBase = std::max(0.0f, PW - (float)std::max(0.0, extraImpostazioni));
+                const LONG obiettivoW = LONG(std::lround(std::max(pwBase + larghezzaExtraImpostazioni * dpi, LARGHEZZA_IMPOSTAZIONI * dpi)));
+                const LONG larghezzaEspansa = std::min({LONG(larghezzaSuperficieCentro), std::max(LONG(PWMAX), spazioW), obiettivoW});
+                extraImpostazioniObiettivo = float(std::max(0L, larghezzaEspansa - LONG(std::lround(pwBase))));
+
+                const float hIdeale = std::min(PHMAX, std::round(ALTEZZA_IMPOSTAZIONI * dpi));
+                float salita = 0.0f;
+                float hArrivo = std::min(altezzaMassimaP(), hIdeale);
+                if (centroSeparato) {
+                    if (!verticale()) {
+                        const LONG spazioDispY = (lato == 1)
+                            ? (schermo.bottom - (baseVetroCentro.bottom + staccoBase) - LONG(16 * dpi))
+                            : ((baseVetroCentro.top - staccoBase) - schermo.top - LONG(16 * dpi));
+                        const float avanzoY = std::max(0.0f, float(spazioDispY) - hIdeale);
+                        salita = std::min(88.0f * dpi, avanzoY * 0.45f);
+                        hArrivo = std::min(PHMAX, std::max(PH, std::min(hIdeale, float(spazioDispY) - salita)));
+                    } else {
+                        const float avanzoX = std::max(0.0f, float(spazioW - larghezzaEspansa));
+                        salita = std::min(68.0f * dpi, avanzoX * 0.35f);
+                        hArrivo = std::min({PHMAX, float(schermo.bottom - schermo.top - LONG(24 * dpi)), hIdeale});
+                    }
+                }
+                salitaImpostazioniObiettivo = salita;
+                PH = hArrivo;
+                mostraPaginaImpostazioni(pannello, larghezzaEspansa, LONG(std::lround(hArrivo)));
                 break;
             }
             RECT r = rettPannello;
@@ -2436,10 +2612,10 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
         case A_APPUNTI_VOCE: if (appunti::Cronologia::io().ricopia((UINT)e.indice)) chiudiPannello(); break;   // di nuovo negli appunti
         case A_APPUNTI_TOGLI: appunti::Cronologia::io().togli((UINT)e.indice); break;
         case A_APPUNTI_SVUOTA: appunti::Cronologia::io().svuota(); break;
-        case A_MIXER_MUTO:   mix.muto(e.indice / 1000, e.indice % 1000 - 1); leggiVolume(); pDirty = true; dirty = true; break;
+        case A_MIXER_MUTO:   mix.muto(e.indice / 1000, e.indice % 1000 - 1); leggiVolume(); pDirty = true; break;
         case A_MIXER_PRED: {
             const size_t u = e.indice / 1000;
-            if (u < mix.uscite.size()) { sistema::Sistema::impostaUscita(mix.uscite[u].id); leggiUscita(); leggiVolume(); rileggiMixer(); dirty = true; }
+            if (u < mix.uscite.size()) { sistema::Sistema::impostaUscita(mix.uscite[u].id); agganciaVolumeAudio(); leggiUscita(); leggiVolume(); rileggiMixer(); }
             break;
         }
         case A_SCHERMO:      chiudiPannello(); apriPagina(L"ms-settings:display"); break;
@@ -2448,6 +2624,7 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             if (!sistema::Sistema::cambiaRisparmioEnergia(!risparmioEnergiaAttivo()))
                 scrivi("risparmio energia: comando diretto non disponibile");
             break;
+        case A_LINGUA:       linguaSuccessiva(); break;
         case A_IMPOSTAZIONI: chiudiPannello(); apriPagina(L"ms-settings:"); break;
         case A_NOTIFICA:
             // come toccare una notifica: si apre l'app e la notifica se ne va
@@ -2456,7 +2633,8 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
                 chiudiPannello();
                 // la notifica se ne va solo se l'app si e' aperta: app disinstallata o non attivabile, la notifica resta
                 // nel centro notifiche di Windows (R20261121-001738-S13)
-                const bool aperta = !n.aumid.empty() && (INT_PTR)ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + n.aumid).c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+                // (la finestra gia' aperta dell'app, se c'e': #54)
+                const bool aperta = apriAppNotifica(n.aumid, n.app);
                 if (aperta) lettoreN.rimuovi(n.id);
             }
             break;
@@ -2468,9 +2646,9 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             listaN.clear(); ricaricaNotifiche(); break;
         case A_IMPOST_NOTIFICHE: chiudiPannello(); apriPagina(permessoN ? L"ms-settings:notifications" : L"ms-settings:privacy-notifications"); break;
         case A_MUTO: {
-            IAudioEndpointVolume* v = volumeDispositivo();
-            if (v) { BOOL m = FALSE; v->GetMute(&m); v->SetMute(!m, nullptr); v->Release(); }
-            leggiVolume(); dirty = true; pDirty = true;
+            if (!volumeAttivo) agganciaVolumeAudio();
+            if (volumeAttivo) { BOOL m = FALSE; volumeAttivo->GetMute(&m); volumeAttivo->SetMute(!m, nullptr); }
+            leggiVolume(); pDirty = true;
             break;
         }
         case A_VOLUME: break;
@@ -2489,11 +2667,7 @@ inline auto Motore::elementoIn(float x, float y) const -> int {
 
 inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l) {
     Motore* d = gIstanza();
-    if (!d) return DefWindowProcW(h, m, w, l);
-    // da qui in poi si lavora sulla scheda di questa finestra. Una finestra non ancora registrata (in creazione:
-    // CreateWindowEx manda gia' dei messaggi) non deve scambiare niente
-    if (h == d->altra.pannello) d->usa(1 - d->slotCorrente);
-    else if (h != d->pannello) return DefWindowProcW(h, m, w, l);
+    if (!d || h != d->pannello) return DefWindowProcW(h, m, w, l);
     if (d->paginaImpostazioni && d->ingressoImpostazioni &&
         ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_MOUSELEAVE || m == WM_CAPTURECHANGED)) {
         if (m == WM_MOUSELEAVE) d->pMouseDentro = false;
@@ -2501,11 +2675,6 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
         if (input) return SendMessageW(input,m,w,l);
     }
     const float x = (float)GET_X_LPARAM(l), y = (float)GET_Y_LPARAM(l);
-    // carta dietro: un clic la riporta davanti (rimescolando), il resto del mouse non le arriva
-    if (!d->davanti && d->pannelloTipo != P_NESSUNO && !d->pChiusura && m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) {
-        if (m == WM_LBUTTONUP) d->mescola(d->slotCorrente);
-        return 0;
-    }
     switch (m) {
         case WM_MOUSEMOVE:
             if (!d->pMouseDentro) { TRACKMOUSEEVENT tm{sizeof(tm), TME_LEAVE, h, 0}; TrackMouseEvent(&tm); d->pMouseDentro = true; }
@@ -2533,12 +2702,21 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
             const int e = d->elementoIn(x, y);
             if (e >= 0 && d->elementi[e].azione == A_RETE) { d->chiudiPannello(); apriPagina(L"ms-settings:network-status"); return 0; }
             if (e >= 0 && d->elementi[e].azione == A_BLUETOOTH) { d->chiudiPannello(); apriPagina(L"ms-settings:bluetooth"); return 0; }
+            if (e >= 0 && d->elementi[e].azione == A_LINGUA) { POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt); d->menuLingue(pt, h); return 0; }
             if (e < 0 || d->elementi[e].azione != A_APP) return 0;
             POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
             const int indice = d->elementi[e].indice;
-            const std::wstring exe = indice >= 0 && indice < (int)d->appSfondo.size() ? d->appSfondo[indice].exe : L"";
-            const int s = (int)d->menuScheda({menu::voce(testi::t(L"Apri", L"Open"), 1), menu::separatore(),
-                                               menu::voce(testi::t(L"Altre opzioni (pannello di Windows)", L"More options (Windows panel)"), 2)}, pt, h);
+            const bool c = indice >= 0 && indice < (int)d->appSfondo.size();
+            const std::wstring exe = c ? d->appSfondo[indice].exe : L"", nome = c ? d->appSfondo[indice].nome : L"";
+            // Chiudi (gentile) o, se non si e' chiusa prima, Forza chiusura (vedi chiudiAppSfondo)
+            const bool resistente = d->sfondoResistenti.count(exe) > 0;
+            std::vector<menu::Voce> vv{menu::voce(testi::t(L"Apri", L"Open"), 1)};
+            if (c && chiudibile(d->appSfondo[indice]))
+                vv.push_back(menu::voce(resistente ? testi::t(L"Forza chiusura", L"Force quit") : testi::t(L"Chiudi", L"Close"), resistente ? 4 : 3));
+            vv.push_back(menu::separatore());
+            vv.push_back(menu::voce(testi::t(L"Altre opzioni (pannello di Windows)", L"More options (Windows panel)"), 2));
+            const int s = (int)d->menuScheda(vv, pt, h);
+            if (s == 3 || s == 4) { d->chiudiAppSfondo(exe, nome, s == 4, h); return 0; }
             // nel frattempo l'elenco puo' essere stato riletto (in ordine di nome): si ritrova la stessa app
             if (s == 1) {
                 for (size_t k = 0; k < d->appSfondo.size(); k++)
@@ -2604,15 +2782,26 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
 // tasti del volume (intercettati da FluidWin): +1 alza, -1 abbassa (passi del 2%, come Windows), 0 muto
 inline auto Motore::volumeTasto(int verso, float& livello, bool& silenzio) -> void {
     if (verso) cambiaVolume(verso * 0.02f);
-    else { IAudioEndpointVolume* v = volumeDispositivo(); if (v) { BOOL m = FALSE; v->GetMute(&m); v->SetMute(!m, nullptr); v->Release(); } leggiVolume(); dirty = true; }
-    usa(0); if (pannelloTipo == P_CONTROLLO) pDirty = true;
+    else {
+        if (!volumeAttivo) agganciaVolumeAudio();
+        if (volumeAttivo) { BOOL m = FALSE; volumeAttivo->GetMute(&m); volumeAttivo->SetMute(!m, nullptr); }
+        leggiVolume();
+    }
+    if (pannelloTipo == P_CONTROLLO) pDirty = true;
     livello = volume; silenzio = muto;
 }
 
 // tutte le app (nome, comando d'avvio), per la ricerca rapida
 inline auto Motore::elencoApp() -> std::vector<std::pair<std::wstring, std::wstring>> {
     if (tutteApp.empty()) leggiTutteApp(true);              // la prima volta serve subito
-    else if (adesso() - lLetto > 600) leggiTutteApp();      // poi si rinfresca in sottofondo
+    // poi si rinfresca in sottofondo a ogni apertura (oltre 30 s dall'ultima lettura), e la ricerca aperta si aggiorna
+    // quando arriva (appRilette). Prima solo dopo 10 minuti: un'app appena installata (Parsec) non si trovava
+    else if (adesso() - lLetto > 30) leggiTutteApp();
+    return elencoAppLetto();
+}
+
+// l'elenco com'e' adesso, senza rileggerlo (per appRilette: da li' una nuova lettura ripartirebbe in tondo)
+inline auto Motore::elencoAppLetto() const -> std::vector<std::pair<std::wstring, std::wstring>> {
     std::vector<std::pair<std::wstring, std::wstring>> r;
     for (const auto& a : tutteApp) r.push_back({a.nome, a.avvio});
     return r;
@@ -2645,12 +2834,15 @@ inline auto Motore::apriCentro(int tipo) -> void {
     if (registro) { char b[120]; snprintf(b, 120, "centro di controllo: chiesta vista %d (attivo %d, schermo intero %d, launcher %d, vista ora %d%s)", tipo, (int)attivo, (int)nascostoSchermoIntero, (int)lAperto, pannelloTipo, pChiusura ? ", si chiude" : ""); scrivi(b); }
     if (!attivo || nascostoSchermoIntero) return;
     if (lAperto) { if (!lChiusura) chiudiLauncher(); if (dopo != 2) apriDopo(2, tipo); return; }
-    usa(0);
     if (pannelloTipo != P_NESSUNO && !pChiusura) {
         if (pannelloTipo == tipo || tipo == P_CONTROLLO) { chiudiPannello(); return; }
         cambiaVista(tipo, {PW / 2, PH / 2});   // (da fuori: la vista nuova si apre dal centro)
         return;
     }
+    // la stessa vista appena chiusa da un clic fuori (controllaClicFuori): e' lo stesso clic, arrivato anche a chi la
+    // apre (il notch, che non e' escluso dal clic fuori perche' i suoi clic sulla musica aprono l'app). Senza, il
+    // pannello si chiudeva e si riapriva subito, come faceva la data del dock (stress test della 1.5.0)
+    if (pChiusura && pannelloTipo == tipo && adesso() - chiusoDaClicFuori < 0.4) { scrivi("centro di controllo: gia' chiuso dallo stesso clic"); return; }
     apriPannello(tipo);
 }
 
@@ -2661,8 +2853,9 @@ inline auto Motore::suTimerDopo() -> void {
     if (!pronto && adesso() - dopoT0 < 1.0) return;   // (al massimo un secondo: poi si apre comunque)
     KillTimer(icone, TIMER_DOPO);
     const int cosa = dopo; dopo = 0;
-    if (cosa == 1) apriLauncher();
+    if (cosa == 1) apriLauncher(dopoTipo != 0);
     else if (cosa == 2) apriCentro(dopoTipo);
+    else if (cosa == 3 && !apriImpostazioniDaFuori() && impostazioni) impostazioni(nullptr);
 }
 
 }  // namespace dock
