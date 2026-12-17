@@ -4573,7 +4573,9 @@ static void applicaImpostazioni() {
 static void controllaAngolo() {
     static int fermo = 0; static bool armato = true;
     if (!impostazioni::valori().angolo || !gLauncherTasto || gPanoramica.aperta()) { fermo = 0; return; }
-    POINT pt; GetCursorPos(&pt);
+    // col desktop sicuro (richiesta UAC) GetCursorPos fallisce: pt restava a caso e poteva cadere nell'angolo (#65)
+    POINT pt;
+    if (!GetCursorPos(&pt)) { fermo = 0; return; }
     const RECT s = vetro::areaPrimaria();
     const bool dentro = pt.x <= s.left + 1 && pt.y <= s.top + 1 && pt.x >= s.left - 1 && pt.y >= s.top - 1;
     if (!dentro) { fermo = 0; armato = true; return; }
