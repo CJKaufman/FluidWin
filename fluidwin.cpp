@@ -5818,7 +5818,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (ad) ad->Release();
         if (dd) dd->Release();
     }
-    menux::ricerca = [] { gRicerca.apri(); };   // (la voce Cerca del menu Win+X)
+    menux::ricerca = [] { gRicerca.apri(); };
+    dock::Motore::apriEseguiDaMenu = [] { return gTastoEsegui.load(); };   // (spenta nelle impostazioni: Win+R a Windows)   // (la voce Cerca del menu Win+X)
     menu::fasciaDock = [](HMONITOR m) { return gDockOk ? gDock.fasciaSu(m) : RECT{}; };   // (i menu lunghi restano fuori dal dock, su ogni lato)
 
     // ciclo principale: messaggi quando non c'e' niente da animare, un passo per fotogramma del compositore quando si anima

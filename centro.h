@@ -4494,7 +4494,10 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
         case A_W_FONTE:      menuFonte(e.r); break;
         // reti Wi-Fi (wifi.h; issue #24)
         case A_WIFI_RETI:    cambiaVista(P_WIFI, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}); break;
-        case A_MENUX:        chiudiPannello(); menux::esegui(e.indice, [](int s) { energia(s); }); break;
+        case A_MENUX:
+            // Esegui con la Esegui di FluidWin accesa: il menu diventa lei (dalla voce toccata), invece di Win+R a Windows
+            if (e.indice == menux::ESEGUI && apriEseguiDaMenu && apriEseguiDaMenu()) { cambiaVista(P_ESEGUI, {(e.r.left + e.r.right) / 2, (e.r.top + e.r.bottom) / 2}); break; }
+            chiudiPannello(); menux::esegui(e.indice, [](int s) { energia(s); }); break;
         case A_ESEGUI_RIGA:   if (e.indice >= 0 && e.indice < (int)rRighe.size()) { rTesto = rStoria[rRighe[e.indice]]; rSel = -1; avviaEsegui(false); } break;
         case A_ESEGUI_AVVIA:  avviaEsegui(false); break;
         case A_ESEGUI_ADMIN:  avviaEsegui(true); break;

@@ -5717,6 +5717,7 @@ public:
 
     void apriLauncher(bool giochi = false);
     void apriMenuX() { apriCentro(P_MENUX); }   // Win+X (menux.h); di nuovo Win+X lo chiude
+    inline static bool (*apriEseguiDaMenu)() = nullptr;   // (fluidwin.cpp) la voce Esegui di Win+X apre la Esegui di FluidWin?
     void apriEsegui() { apriCentro(P_ESEGUI); }   // Win+R (esegui.h); di nuovo Win+R lo chiude
 
 private:
