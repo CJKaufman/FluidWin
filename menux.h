@@ -6,6 +6,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include "testi.h"
+#include <objbase.h>
+#include <functional>
 
 namespace menux {
 
@@ -46,13 +48,29 @@ inline const wchar_t* testo(int id) {
 // la ricerca di FluidWin (la imposta fluidwin.cpp)
 inline void (*ricerca)() = nullptr;
 
-inline void apri(const wchar_t* cosa) { ShellExecuteW(nullptr, nullptr, cosa, nullptr, nullptr, SW_SHOWNORMAL); }
+// Avvio fuori dal thread principale: ShellExecute puo' metterci (strumenti .msc) e con "runas" aspetta la risposta al
+// controllo dell'account; nel thread principale fermava il dock e la chiusura del pannello per tutto quel tempo
+inline void aParte(std::function<void()> f) {
+    auto* p = new std::function<void()>(std::move(f));
+    HANDLE t = CreateThread(nullptr, 0, [](LPVOID a) -> DWORD {
+        const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);   // (la shell vuole COM)
+        auto* f = (std::function<void()>*)a; (*f)(); delete f;
+        if (SUCCEEDED(co)) CoUninitialize();
+        return 0;
+    }, p, 0, nullptr);
+    if (t) CloseHandle(t); else { (*p)(); delete p; }   // (thread non creato: si avvia qui)
+}
+
+inline void apri(const wchar_t* cosa) { aParte([cosa] { ShellExecuteW(nullptr, nullptr, cosa, nullptr, nullptr, SW_SHOWNORMAL); }); }
 
 // Terminale di Windows se c'e' (alias wt.exe), altrimenti PowerShell
 inline void terminale(bool admin) {
-    const wchar_t* verbo = admin ? L"runas" : nullptr;
-    if ((INT_PTR)ShellExecuteW(nullptr, verbo, L"wt.exe", nullptr, nullptr, SW_SHOWNORMAL) <= 32)
-        ShellExecuteW(nullptr, verbo, L"powershell.exe", nullptr, nullptr, SW_SHOWNORMAL);
+    aParte([admin] {
+        const wchar_t* verbo = admin ? L"runas" : nullptr;
+        const INT_PTR r = (INT_PTR)ShellExecuteW(nullptr, verbo, L"wt.exe", nullptr, nullptr, SW_SHOWNORMAL);
+        // (no al controllo dell'account: niente PowerShell al suo posto)
+        if (r <= 32 && GetLastError() != ERROR_CANCELLED) ShellExecuteW(nullptr, verbo, L"powershell.exe", nullptr, nullptr, SW_SHOWNORMAL);
+    });
 }
 
 // Win+tasto a Windows (Esegui, Desktop): il gancio di FluidWin lascia passare i tasti iniettati
