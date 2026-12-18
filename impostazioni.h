@@ -50,6 +50,7 @@ struct Valori {
     bool winS = true;             // Win+Tab apre la ricerca di FluidWin (il nome nel registro e' rimasto WinS)
     bool winV = true;             // Win+V apre gli appunti in vetro di FluidWin
     bool winX = true;             // Win+X apre il menu di FluidWin (menux.h)
+    bool winR = true;             // Win+R apre la Esegui di FluidWin (esegui.h)
     bool banner = false;          // banner delle notifiche di FluidWin (spegne quelli di Windows, app per app)
     bool menuDestro = true;       // menu del tasto destro di FluidWin su desktop ed Esplora file (destro.h)
     bool notch = true;            // il notch in alto al centro sempre visibile (spento: a scomparsa, scende solo per volume, notifiche e avvisi; musica e timer nel dock)
@@ -166,7 +167,7 @@ inline void carica() {
     { const DWORD a = leggiDword(L"StileAnteprime", 2); v.stileAnteprime = a <= 3 ? (int)a : 2; }
     v.volume = leggiDword(L"Volume", 1); v.angolo = leggiDword(L"AngoloPanoramica", 1); v.winTab = leggiDword(L"WinTab", 1);
     v.ridotteAltTab = leggiDword(L"PanoramicaRidotte", 1);
-    v.winS = leggiDword(L"WinS", 1); v.winV = leggiDword(L"WinV", 1); v.winX = leggiDword(L"WinX", 1); v.tastoWin = leggiDword(L"TastoWin", 1); v.banner = leggiDword(L"Banner", 0); v.menuDestro = leggiDword(L"MenuDestro", 1);
+    v.winS = leggiDword(L"WinS", 1); v.winV = leggiDword(L"WinV", 1); v.winX = leggiDword(L"WinX", 1); v.winR = leggiDword(L"WinR", 1); v.tastoWin = leggiDword(L"TastoWin", 1); v.banner = leggiDword(L"Banner", 0); v.menuDestro = leggiDword(L"MenuDestro", 1);
     v.notch = leggiDword(L"Notch", 1); v.oraDock = leggiDword(L"OraDock", 0);
     v.ora12 = leggiDword(L"Ora12", testi::dodiciWindows() ? 1 : 0);
     { const DWORD n = leggiDword(L"NotchDimensione", 1); v.notchDimensione = n <= 2 ? (int)n : 1; }
@@ -219,7 +220,7 @@ inline void salva() {
     scriviDword(L"StileMenu", (DWORD)v.stileMenu); scriviDword(L"StileAnteprime", (DWORD)v.stileAnteprime);
     scriviDword(L"Volume", v.volume); scriviDword(L"AngoloPanoramica", v.angolo); scriviDword(L"WinTab", v.winTab);
     scriviDword(L"PanoramicaRidotte", v.ridotteAltTab);
-    scriviDword(L"WinS", v.winS); scriviDword(L"WinV", v.winV); scriviDword(L"WinX", v.winX); scriviDword(L"TastoWin", v.tastoWin); scriviDword(L"Banner", v.banner); scriviDword(L"MenuDestro", v.menuDestro); scriviDword(L"Lingua", (DWORD)v.lingua);
+    scriviDword(L"WinS", v.winS); scriviDword(L"WinV", v.winV); scriviDword(L"WinX", v.winX); scriviDword(L"WinR", v.winR); scriviDword(L"TastoWin", v.tastoWin); scriviDword(L"Banner", v.banner); scriviDword(L"MenuDestro", v.menuDestro); scriviDword(L"Lingua", (DWORD)v.lingua);
     scriviDword(L"Notch", v.notch); scriviDword(L"OraDock", v.oraDock); scriviDword(L"Ora12", v.ora12); scriviDword(L"NotchDimensione", (DWORD)v.notchDimensione);
     scriviDword(L"DockAutoNascosto", v.dockAuto); scriviDword(L"DockLato", (DWORD)v.dockLato);
     scriviDword(L"DockOpacitaTinta", (DWORD)v.dockOpacita); scriviDword(L"DockSfocatura", (DWORD)v.dockSfocatura);
@@ -673,6 +674,8 @@ private:
          L"Cronologia appunti in vetro (al posto di Windows)", L"Liquid Glass clipboard history (instead of Windows)", &Valori::winV, S_TASTIERA},
         {L"Win+X apre il menu di FluidWin", L"Win+X opens the FluidWin menu",
          L"Strumenti di sistema in vetro, sopra il dock (al posto del menu di Windows)", L"System tools in glass, above the dock (instead of the Windows menu)", &Valori::winX, S_TASTIERA},
+        {L"Win+R apre Esegui di FluidWin", L"Win+R opens FluidWin Run",
+         L"Esegui in vetro, sopra il dock, con la stessa cronologia di Windows", L"Run box in glass, above the dock, with the same history as Windows", &Valori::winR, S_TASTIERA},
         {L"Panoramica dall'angolo", L"Overview from the corner",
          L"Mouse nell'angolo in alto a sinistra", L"Move the mouse to the top-left corner", &Valori::angolo, S_TASTIERA},
         {L"Menu del tasto destro", L"Right-click menu",

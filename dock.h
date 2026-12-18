@@ -68,6 +68,7 @@
 #include "notifiche.h"
 #include "menu.h"
 #include "menux.h"
+#include "esegui.h"
 #include "notch.h"
 #include "comodita.h"
 #include "mixer.h"
@@ -3132,7 +3133,7 @@ private:
         const bool clic = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         const bool nuovo = clic && !clicPrima;
         clicPrima = clic;
-        if (!nuovo || paginaImpostazioni || nessunaScheda() || pChiusura || adesso() - pT0 < 0.15) return;
+        if (!nuovo || paginaImpostazioni || rDialogo || nessunaScheda() || pChiusura || adesso() - pT0 < 0.15) return;
         POINT pt; GetCursorPos(&pt);
         RECT rp{}; if (pannello && GetWindowRect(pannello, &rp) && PtInRect(&rp, pt)) return;
         const RECT is = rettIsolaSchermo(), ia = rettAISchermo(), il = rettLogiSchermo(), ias = rettASharkSchermo(), ig = rettGitHubSchermo();
@@ -4633,13 +4634,13 @@ private:
     }
 
     // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
-    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB, P_MENUX };
+    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB, P_MENUX, P_ESEGUI };
     int ghTabDefault = 0;   // (scheda iniziale del futuro pannello GitHub: per ora il clic apre il sito)
     static constexpr bool ePannelloWidget(int tipo) {
         return tipo == P_AI || tipo == P_LOGI || tipo == P_ASHARK || tipo == P_WPLUGIN || tipo == P_GITHUB;
     }
     static constexpr bool ePannelloDock(int tipo) {
-        return tipo == P_CONTROLLO || tipo == P_MENUX || ePannelloWidget(tipo);
+        return tipo == P_CONTROLLO || tipo == P_MENUX || tipo == P_ESEGUI || ePannelloWidget(tipo);
     }
     static const UINT WM_AI_AGGIORNATO = WM_APP + 33;
     static const UINT WM_LOGI_AGGIORNATO = WM_APP + 52;
@@ -4724,6 +4725,27 @@ private:
     float altezzaMenuX() const;
     void disegnaMenuX(bool scuro, D2D1_COLOR_F ink);
     void tastoMenuX(WPARAM w);
+    // Esegui (vista P_ESEGUI, esegui.h): testo scritto, cronologia di Windows e le righe che il testo lascia (indici in
+    // rStoria), riga scelta con le frecce (-1 nessuna), errore dell'ultimo avvio. rInCorso: un avvio e' nel suo thread;
+    // rDialogo: Sfoglia o il controllo dell'account hanno il fuoco (il pannello non si chiude per quello).
+    // Misure tenute finche' testo o larghezza non cambiano: la coda del testo che sta nel campo, le righe coi puntini
+    std::wstring rTesto, rErrore;
+    std::vector<std::wstring> rStoria, rStoriaVis;
+    std::vector<int> rRighe;
+    int rSel = -1;
+    bool rInCorso = false, rDialogo = false;
+    std::wstring rCodaDi, rCoda;
+    float rCodaLargh = -1, rStoriaLargh = -1;
+    void filtraEsegui();
+    const std::wstring& testoEsegui() const { return rSel >= 0 ? rStoria[rRighe[rSel]] : rTesto; }
+    std::wstring puntini(const std::wstring& t, float larghezza);
+    float altezzaEsegui() const;
+    void disegnaEsegui(bool scuro, D2D1_COLOR_F ink);
+    void carattereEsegui(wchar_t c);
+    void tastoEsegui(WPARAM w);
+    void avviaEsegui(bool admin);
+    void esitoEsegui(DWORD e, std::wstring* cmd);
+    void sfogliaEsegui();
     void simboloSegnale(float cx, float cy, int livello, D2D1_COLOR_F c);
     void simboloLucchetto(float cx, float cy);
     widget::Dati widD;                   // meteo e notizie (scaricati in un thread a parte)
@@ -4740,7 +4762,9 @@ private:
                   A_AI_AGENTE, A_AI_PULISCI, A_AI_HOOK_MENU, A_AI_NUOVA_CHAT,
                   A_LOGI_AGGIORNA, A_LOGI_GHUB,
                   A_ASHARK_AGGIORNA, A_ASHARK_APP, A_ASHARK_KB,
-                  A_WPLUGIN_TOGGLE, A_WPLUGIN_ITEM, A_WPLUGIN_FOOTER, A_MENUX };
+                  A_WPLUGIN_TOGGLE, A_WPLUGIN_ITEM, A_WPLUGIN_FOOTER, A_MENUX,
+                  A_ESEGUI_RIGA, A_ESEGUI_AVVIA, A_ESEGUI_ADMIN, A_ESEGUI_SFOGLIA };
+
     // Ricerca della citta' nella scheda del meteo (widget): aperta o no, avanzamento dell'animazione 0..1 (la scheda si
     // allunga e il contenuto cambia), testo scritto, testo gia' chiesto, istante dell'ultimo tasto (si cerca 0,3 s
     // dopo, non a ogni lettera), luoghi trovati con lo stato della ricerca, riga scelta con le frecce. Stanno fuori
@@ -5693,6 +5717,7 @@ public:
 
     void apriLauncher(bool giochi = false);
     void apriMenuX() { apriCentro(P_MENUX); }   // Win+X (menux.h); di nuovo Win+X lo chiude
+    void apriEsegui() { apriCentro(P_ESEGUI); }   // Win+R (esegui.h); di nuovo Win+R lo chiude
 
 private:
     void chiudiLauncher();
