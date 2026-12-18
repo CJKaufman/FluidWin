@@ -67,6 +67,7 @@
 #include <powrprof.h>
 #include "notifiche.h"
 #include "menu.h"
+#include "menux.h"
 #include "notch.h"
 #include "comodita.h"
 #include "mixer.h"
@@ -4632,13 +4633,13 @@ private:
     }
 
     // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
-    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB };
+    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB, P_MENUX };
     int ghTabDefault = 0;   // (scheda iniziale del futuro pannello GitHub: per ora il clic apre il sito)
     static constexpr bool ePannelloWidget(int tipo) {
         return tipo == P_AI || tipo == P_LOGI || tipo == P_ASHARK || tipo == P_WPLUGIN || tipo == P_GITHUB;
     }
     static constexpr bool ePannelloDock(int tipo) {
-        return tipo == P_CONTROLLO || ePannelloWidget(tipo);
+        return tipo == P_CONTROLLO || tipo == P_MENUX || ePannelloWidget(tipo);
     }
     static const UINT WM_AI_AGGIORNATO = WM_APP + 33;
     static const UINT WM_LOGI_AGGIORNATO = WM_APP + 52;
@@ -4718,6 +4719,11 @@ private:
     float altezzaWifi() const;
     int righeWifi() const;   // reti che entrano nella vista (stesso numero per altezza, disegno e zone)
     void disegnaWifi(bool scuro, D2D1_COLOR_F ink);
+    // menu Win+X (vista P_MENUX, menux.h): voce scelta con la tastiera (0 nessuna)
+    int mxSel = 0;
+    float altezzaMenuX() const;
+    void disegnaMenuX(bool scuro, D2D1_COLOR_F ink);
+    void tastoMenuX(WPARAM w);
     void simboloSegnale(float cx, float cy, int livello, D2D1_COLOR_F c);
     void simboloLucchetto(float cx, float cy);
     widget::Dati widD;                   // meteo e notizie (scaricati in un thread a parte)
@@ -4734,7 +4740,7 @@ private:
                   A_AI_AGENTE, A_AI_PULISCI, A_AI_HOOK_MENU, A_AI_NUOVA_CHAT,
                   A_LOGI_AGGIORNA, A_LOGI_GHUB,
                   A_ASHARK_AGGIORNA, A_ASHARK_APP, A_ASHARK_KB,
-                  A_WPLUGIN_TOGGLE, A_WPLUGIN_ITEM, A_WPLUGIN_FOOTER };
+                  A_WPLUGIN_TOGGLE, A_WPLUGIN_ITEM, A_WPLUGIN_FOOTER, A_MENUX };
     // Ricerca della citta' nella scheda del meteo (widget): aperta o no, avanzamento dell'animazione 0..1 (la scheda si
     // allunga e il contenuto cambia), testo scritto, testo gia' chiesto, istante dell'ultimo tasto (si cerca 0,3 s
     // dopo, non a ogni lettera), luoghi trovati con lo stato della ricerca, riga scelta con le frecce. Stanno fuori
@@ -5686,6 +5692,7 @@ public:
     }
 
     void apriLauncher(bool giochi = false);
+    void apriMenuX() { apriCentro(P_MENUX); }   // Win+X (menux.h); di nuovo Win+X lo chiude
 
 private:
     void chiudiLauncher();
@@ -5743,6 +5750,7 @@ private:
     void menuEnergia(POINT pt);
 
     static void energia(int s);
+
 
     void selezionaVisibile();
 
