@@ -17,7 +17,7 @@ FluidWin es una capa de escritorio gratuita y de código abierto que cambia la f
 
 Portable · Sin permisos de administrador · Sin cambios en los archivos del sistema de Windows
 
-[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.1](#novedades-de-la-versión-161)
+[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.2](#novedades-de-la-versión-162)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Una ventana se minimiza en el dock y vuelve a salir de él">
@@ -98,7 +98,7 @@ Suelta un paquete de cursores (un `.zip`, `.rar` o `.7z`, como los que encuentra
 
 ### Ajustes
 
-Puedes activar o desactivar cada función desde los ajustes, organizados en secciones sencillas. También puedes elegir entre ocho idiomas, cambiar la forma de las esquinas y el aspecto del cristal del dock, y elegir uno de los fondos de pantalla de FluidWin.
+Puedes activar o desactivar cada función desde los ajustes, organizados en secciones sencillas. También puedes elegir entre nueve idiomas, cambiar la forma de las esquinas y el aspecto del cristal del dock, y elegir uno de los fondos de pantalla de FluidWin.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="La ventana de ajustes">
@@ -106,15 +106,19 @@ Puedes activar o desactivar cada función desde los ajustes, organizados en secc
 
 …y mucho más.
 
-## Novedades de la versión 1.6.1
+## Novedades de la versión 1.6.2
 
-Correcciones para dos pantallas con frecuencias distintas y para portátiles poco potentes.
+Más fluido en equipos con dos tarjetas gráficas, clics y teclas más seguros durante las animaciones y las correcciones reportadas en GitHub.
 
-- **Dos pantallas, más fluidas:** las animaciones, el dock y la onda de la búsqueda siguen ahora la frecuencia de la pantalla en la que están, así que un monitor de 75 Hz junto a un portátil de 165 Hz ya no va a tirones. Una ventana que se minimiza desde una pantalla hacia el dock de la otra mantiene el ritmo de la pantalla que está cruzando.
-- **Menús Capsules e Island en pantallas pequeñas:** en portátiles con una escala alta, los menús del botón derecho volvían al aspecto Droplet. Ahora mantienen el estilo que elegiste y solo se unen en una sola pieza si el menú ampliado no cabe.
-- **Menús más ágiles:** el ratón ya no se retrasa hasta un segundo mientras se abre un menú de cristal.
-- **Ventanas de cristal más ligeras:** la búsqueda, el centro de control y los ajustes ya no esperan a la pantalla en cada redibujado.
-- **Apps recién instaladas:** aparecen en la búsqueda y en la lista de apps sin reiniciar FluidWin.
+- **Dos tarjetas gráficas:** cuando cada tarjeta tiene sus propias pantallas, el genio y la gelatina los dibuja la tarjeta de la pantalla en la que están, así que minimizar y arrastrar siguen siendo fluidos en las dos. Los portátiles con dos tarjetas dibujan con la de su pantalla.
+- **Win+D con el genio:** Mostrar escritorio ahora minimiza y restaura cada ventana con la animación (#56).
+- **Alt+Tab muestra las ventanas de todas las pantallas** (#69).
+- **Clics y teclas más seguros:** los que se retienen un instante durante una animación llegan en el orden correcto, y nunca dos veces.
+- **Actualizaciones:** **Descargar** ahora obtiene solo `FluidWin.exe` de la versión oficial y lo comprueba. FluidWin se reinicia solo cuando pulsas **Reiniciar ahora**.
+- **Polaco**, el noveno idioma (#66), y BBC News Türkçe como fuente de noticias (#31).
+- **Correcciones menores:** la vista general ya no se abre sola después de una solicitud de UAC (#65). Abierta desde la esquina, ahora responde a Esc, a las flechas y a Intro. La lista de notificaciones se desplaza con la rueda del ratón y las apps de la Store ancladas se abren bien (estas tres son de CJKaufman, gracias). Animaciones más fluidas con la app de NVIDIA instalada.
+
+> Si con una tarjeta NVIDIA las animaciones parecen limitadas a 60 fps, revisa **Velocidad máxima de fotogramas** en el Panel de control de NVIDIA, en **Administrar la configuración 3D**.
 
 ## Atajos de teclado
 
@@ -174,7 +178,7 @@ El código fuente es público: cualquiera puede ver cómo funciona FluidWin y ju
 ## Conviene saber
 
 - Todavía es una **versión temprana**. La he probado con cuidado en mi PC, pero no en todos los PC del mundo. Si algo no funciona, cuéntamelo en [Issues](https://github.com/clooudfn/FluidWin/issues). Desde **Ajustes**, **General**, **Diagnóstico**, **Copiar**, puedes obtener un informe breve (sin datos personales) para pegarlo allí.
-- La interfaz está disponible en **italiano, inglés, español, francés, alemán, portugués, árabe y turco** (puedes cambiar de idioma en los ajustes). Las traducciones a otros idiomas aparte del italiano y el inglés son recientes: si algo te suena raro, dímelo.
+- La interfaz está disponible en **italiano, inglés, español, francés, alemán, portugués, árabe, turco y polaco** (puedes cambiar de idioma en los ajustes). Las traducciones a otros idiomas aparte del italiano y el inglés son recientes: si algo te suena raro, dímelo.
 - No pide permisos de administrador, no modifica archivos de Windows ni inyecta código en otras aplicaciones.
 - Solo se conecta a Internet para consultar el tiempo y buscar ciudades ([Open-Meteo](https://open-meteo.com)), obtener noticias (de las fuentes públicas de ANSA, BBC News, The Guardian o Al Jazeera) y, al arrancar, preguntar a GitHub si hay una versión nueva. No se envían datos personales.
 

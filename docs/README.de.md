@@ -17,7 +17,7 @@ FluidWin ist eine kostenlose Open-Source-Erweiterung für den Desktop. Sie gesta
 
 Portabel · Keine Administratorrechte nötig · Keine Änderungen an Windows-Systemdateien
 
-[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.1](#neu-in-161)
+[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.2](#neu-in-162)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Ein Fenster minimiert sich ins Dock und kommt wieder daraus hervor">
@@ -132,7 +132,7 @@ Mauszeiger nicht übernehmen.
 ### Einstellungen
 
 Jede Funktion lässt sich in den übersichtlich gegliederten Einstellungen ein- oder ausschalten. Du kannst außerdem
-zwischen acht Sprachen wählen, die Form der Ecken und die Glasoptik des Docks einstellen und eines der eigenen
+zwischen neun Sprachen wählen, die Form der Ecken und die Glasoptik des Docks einstellen und eines der eigenen
 FluidWin-Hintergrundbilder auswählen.
 
 <p align="center">
@@ -141,15 +141,29 @@ FluidWin-Hintergrundbilder auswählen.
 
 … und vieles mehr.
 
-## Neu in 1.6.1
+## Neu in 1.6.2
 
-Fehlerbehebungen für zwei Bildschirme mit unterschiedlicher Bildwiederholrate und für leistungsschwache Laptops.
+Flüssiger auf Computern mit zwei Grafikkarten, sicherere Klicks und Tasten während der Animationen und die auf GitHub
+gemeldeten Korrekturen.
 
-- **Zwei Bildschirme, flüssiger:** Animationen, das Dock und die Welle der Suche folgen jetzt der Bildwiederholrate des Bildschirms, auf dem sie gerade sind. Ein 75-Hz-Monitor neben einem 165-Hz-Laptop ruckelt nicht mehr. Ein Fenster, das von einem Bildschirm ins Dock auf dem anderen minimiert wird, hält den Takt des Bildschirms, den es gerade durchquert.
-- **Capsules- und Island-Menüs auf kleinen Bildschirmen:** Auf Laptops mit hoher Skalierung fielen die Kontextmenüs auf das Droplet-Aussehen zurück. Jetzt behalten sie den Stil, den du gewählt hast, und werden nur dann zu einem Stück, wenn das ausgeklappte Menü nicht passt.
-- **Flinkere Menüs:** Die Maus hängt nicht mehr bis zu einer Sekunde hinterher, während sich ein Glasmenü öffnet.
-- **Leichtere Glasfenster:** Suche, Kontrollzentrum und Einstellungen warten nicht mehr bei jedem Neuzeichnen auf den Bildschirm.
-- **Neu installierte Apps** erscheinen in der Suche und in der App-Liste, ohne dass du FluidWin neu starten musst.
+- **Zwei Grafikkarten:** Wenn jede Karte ihre eigenen Bildschirme hat, zeichnet die Karte des jeweiligen Bildschirms
+  den Genie-Effekt und das Wackeln, damit Minimieren und Ziehen auf beiden flüssig bleiben. Laptops mit zwei Karten
+  zeichnen mit der Karte ihres Bildschirms.
+- **Win+D mit dem Genie-Effekt:** „Desktop anzeigen“ minimiert und stellt jetzt jedes Fenster mit der Animation wieder
+  her (#56).
+- **Alt+Tab zeigt die Fenster aller Bildschirme** (#69).
+- **Sicherere Klicks und Tasten:** Was während einer Animation kurz zurückgehalten wird, kommt in der richtigen
+  Reihenfolge an, und nie doppelt.
+- **Updates:** **Herunterladen** holt jetzt nur `FluidWin.exe` aus dem offiziellen Release und prüft sie. FluidWin
+  startet nur neu, wenn du auf **Jetzt neu starten** klickst.
+- **Polnisch** als neunte Sprache (#66) und BBC News Türkçe als Nachrichtenquelle (#31).
+- **Kleinere Korrekturen:** Die Übersicht öffnet sich nach einer UAC-Abfrage nicht mehr von selbst (#65). Aus der Ecke
+  geöffnet, reagiert sie jetzt auf Esc, die Pfeiltasten und Enter. Die Benachrichtigungsliste scrollt mit dem
+  Mausrad, und angeheftete Store-Apps öffnen sich richtig (diese drei von CJKaufman, danke). Flüssigere Animationen,
+  wenn die NVIDIA-App installiert ist.
+
+> Wenn die Animationen mit einer NVIDIA-Karte auf 60 fps begrenzt wirken, prüfe **Max. Bildfrequenz** in der
+> NVIDIA-Systemsteuerung unter **3D-Einstellungen verwalten**.
 
 ## Tastenkürzel
 
@@ -227,8 +241,8 @@ Der Quellcode ist öffentlich. Alle können nachsehen, wie FluidWin funktioniert
 - Dies ist noch eine **frühe Version**. Ich habe sie gründlich auf meinem PC getestet, aber nicht auf jedem PC der Welt.
   Wenn etwas nicht funktioniert, melde es unter [Issues](https://github.com/clooudfn/FluidWin/issues). In den Einstellungen unter **Allgemein**,
   **Diagnose**, **Kopieren** bekommst du einen kurzen Bericht ohne personenbezogene Daten, den du dort einfügen kannst.
-- Die Oberfläche gibt es auf **Italienisch, Englisch, Spanisch, Französisch, Deutsch, Portugiesisch, Arabisch und
-  Türkisch**. Die Sprache kannst du in den Einstellungen wechseln. Außer Italienisch und Englisch sind die
+- Die Oberfläche gibt es auf **Italienisch, Englisch, Spanisch, Französisch, Deutsch, Portugiesisch, Arabisch,
+  Türkisch und Polnisch**. Die Sprache kannst du in den Einstellungen wechseln. Außer Italienisch und Englisch sind die
   Übersetzungen noch neu. Wenn sich etwas merkwürdig liest, sag mir Bescheid.
 - FluidWin verlangt keine Administratorrechte, fasst keine Windows-Dateien an und schleust keinen Code in andere Apps ein.
 - FluidWin geht nur für das Wetter und die Stadtsuche ([Open-Meteo](https://open-meteo.com)), für Nachrichten über die

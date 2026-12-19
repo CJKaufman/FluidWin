@@ -1337,22 +1337,24 @@ private:
         disegna();
     }
 
-    // versione di FluidWin, dalle risorse dell'eseguibile
-    static std::wstring versione() {
-        wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
-        DWORD h = 0, n = GetFileVersionInfoSizeW(p, &h);
-        std::wstring r;
-        if (n) {
+public:
+    // versione di FluidWin, dalle risorse dell'eseguibile. Si legge una volta sola, all'avvio: dopo un aggiornamento con
+    // "Più tardi" il file a quel percorso e' gia' quello nuovo, e qui si leggeva una versione che non sta girando
+    static const std::wstring& versione() {
+        static const std::wstring r = [] {
+            wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
+            DWORD h = 0, n = GetFileVersionInfoSizeW(p, &h);
             std::vector<BYTE> b(n);
             VS_FIXEDFILEINFO* f = nullptr; UINT lf = 0;
-            if (GetFileVersionInfoW(p, 0, n, b.data()) && VerQueryValueW(b.data(), L"\\", (void**)&f, &lf) && f) {
-                wchar_t s[32]; swprintf(s, 32, L"%u.%u.%u", HIWORD(f->dwFileVersionMS), LOWORD(f->dwFileVersionMS), HIWORD(f->dwFileVersionLS));
-                r = s;
-            }
-        }
+            wchar_t s[32] = L"";
+            if (n && GetFileVersionInfoW(p, 0, n, b.data()) && VerQueryValueW(b.data(), L"\\", (void**)&f, &lf) && f)
+                swprintf(s, 32, L"%u.%u.%u", HIWORD(f->dwFileVersionMS), LOWORD(f->dwFileVersionMS), HIWORD(f->dwFileVersionLS));
+            return std::wstring(s);
+        }();
         return r;
     }
 
+private:
     static const wchar_t* nomeSezione(int s) {
         switch (s) {
             case S_GENERALE: return testi::t(L"Generale", L"General");
@@ -1465,7 +1467,7 @@ private:
         v.pen->SetColor(D2D1::ColorF(0,0,0,ospite ? .035f : v.scuro ? .18f : .035f));
         v.rt->FillRectangle({0, 0, B, H}, v.pen);
         v.testo(L"FluidWin", fMarchio, {24 * d, 22 * d, B - 12 * d, 44 * d}, ink);
-        const std::wstring ver = versione();
+        const std::wstring& ver = versione();
         v.testo(ver.empty() ? std::wstring(testi::t(L"Impostazioni", L"Settings")) : testi::t(L"Impostazioni · ", L"Settings · ") + ver,
                 fSotto, {24 * d, 44 * d, B - 12 * d, 62 * d}, tenue);
         for (int s = 0; s < SEZIONI; s++) {

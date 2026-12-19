@@ -209,7 +209,7 @@ inline auto Motore::preparaVista(int tipo) -> void {
         widD.aggiorna(); wid = widD.copia();
         wCitta = false; wK = 0; wUnitaPos = -1; wTesto.clear(); wCercato.clear(); wLuoghi.clear(); wStato = widget::R_VUOTA; wSel = 0;
     }
-    else if (tipo == P_NOTIFICHE) chiediNotifiche();   // si apre subito con l'ultimo elenco, il nuovo arriva dal thread
+    else if (tipo == P_NOTIFICHE) { scrollN = 0; chiediNotifiche(); }   // si apre subito con l'ultimo elenco, il nuovo arriva dal thread
     else if (tipo == P_CONTROLLO) sincronizzaControllo();
     else if (tipo == P_MIXER) mix.leggi();
     else if (tipo == P_APPUNTI) versioneAppunti = appunti::Cronologia::io().versione;
@@ -1801,8 +1801,12 @@ inline auto Motore::disegnaNotifiche(bool scuro, D2D1_COLOR_F ink) -> void {
                          : testi::t(L"Consenti l'accesso alle notifiche nelle impostazioni", L"Allow access to notifications in Settings"),
                fmtSotto, {m + 14 * dpi, y, PW - m - 10 * dpi, y + 46 * dpi});
     } else {
+        // con piu' notifiche di quante ne stanno si scorre con la rotella (scrollN); prima si vedevano solo le prime e
+        // per arrivare alle altre bisognava toglierle una a una (PR #72 di CJKaufman)
         const int quante = schedeVisibili();
-        for (int i = 0; i < quante; i++) {
+        scrollN = std::clamp(scrollN, 0, std::max(0, (int)listaN.size() - quante));
+        for (int k = 0; k < quante; k++) {
+            const int i = scrollN + k;   // (indice vero nell'elenco: clic e X lo usano)
             const notifiche::Notifica& n = listaN[i];
             const D2D1_RECT_F r = {m, y, PW - m, y + (N_SCHEDA - 8) * dpi};
             pennello->SetColor(scheda);
@@ -1850,8 +1854,8 @@ inline auto Motore::disegnaNotifiche(bool scuro, D2D1_COLOR_F ink) -> void {
             }
             y += N_SCHEDA * dpi;
         }
-        if ((int)listaN.size() > quante) {
-            wchar_t b[48]; swprintf(b, 48, testi::t(L"+ altre %d", L"+ %d more"), (int)listaN.size() - quante);
+        if ((int)listaN.size() > scrollN + quante) {   // (quelle sotto: le altre si ritrovano scorrendo in su)
+            wchar_t b[48]; swprintf(b, 48, testi::t(L"+ altre %d", L"+ %d more"), (int)listaN.size() - scrollN - quante);
             pennello->SetColor(tenue);
             scrivi(b, fmtSotto, {m + 4 * dpi, y - 4 * dpi, PW - m, y + 16 * dpi});
         }
@@ -3490,7 +3494,8 @@ inline auto Motore::menuFonte(const D2D1_RECT_F& r) -> void {
     std::vector<menu::Voce> voci = {menu::titolo(testi::t(L"Fonte delle notizie", L"News source"))};
     auto v = menu::voce(testi::t(L"Automatica (segue la lingua)", L"Automatic (follows the language)"), 1 + widget::F_AUTO);
     v.spuntata = f == widget::F_AUTO; voci.push_back(v);
-    for (int i = widget::F_ANSA; i <= widget::F_ALJAZEERA; i++) {
+    for (int i = widget::F_ANSA; i <= widget::F_ULTIMA; i++) {
+        if (i == widget::F_NESSUNA) continue;
         auto x = menu::voce(widget::infoFonte(i).nome, (UINT)(1 + i)); x.spuntata = f == i; voci.push_back(x);
     }
     voci.push_back(menu::separatore());
@@ -3498,7 +3503,7 @@ inline auto Motore::menuFonte(const D2D1_RECT_F& r) -> void {
     n.spuntata = f == widget::F_NESSUNA; voci.push_back(n);
     POINT pt = {(LONG)r.left, (LONG)r.bottom}; ClientToScreen(pannello, &pt);
     const UINT s = menuScheda(voci, pt, pannello);
-    if (s >= 1 && s <= 1 + widget::F_NESSUNA) {
+    if (s >= 1 && s <= 1 + widget::F_ULTIMA) {
         widD.impostaFonte((int)s - 1);
         wid = widD.copia();
         if (registro) { char b[48]; snprintf(b, 48, "widget: fonte delle notizie %u", s - 1); scrivi(b); }
@@ -4826,6 +4831,17 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
         case WM_MOUSEHWHEEL:
             if (m == WM_MOUSEWHEEL && d->pannelloTipo == P_CONTROLLO)
                 d->cambiaVolume(GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA * 0.02f), d->pDirty = true;
+            else if (m == WM_MOUSEWHEEL && d->pannelloTipo == P_NOTIFICHE && !d->pChiusura) {
+                // una scheda per scatto della rotella (in giu': le piu' vecchie). Il touchpad manda passi piccoli: si
+                // sommano finche' non fanno uno scatto intero
+                static int resto = 0;
+                resto += GET_WHEEL_DELTA_WPARAM(w);
+                const int scatti = resto / WHEEL_DELTA;
+                resto -= scatti * WHEEL_DELTA;
+                const int prima = d->scrollN;
+                d->scrollN = std::clamp(d->scrollN - scatti, 0, std::max(0, (int)d->listaN.size() - d->schedeVisibili()));
+                if (d->scrollN != prima) d->pDirty = true;
+            }
             else if (m == WM_MOUSEWHEEL && d->pannelloTipo == P_AI) {
                 d->aiScroll = std::clamp(d->aiScroll - GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA * 44.0f * d->dpi, 0.0f, d->aiScrollMax);
                 d->pDirty = true;

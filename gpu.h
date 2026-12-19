@@ -23,21 +23,84 @@ namespace gpu {
 
 struct Condivisa { ID3D11Device* dev = nullptr; ID3D11DeviceContext* ctx = nullptr; };
 
+inline bool predefinita = false;   // --gpu-predefinita: sempre la scheda che sceglie Windows, come prima (per confrontare)
+
+// stesso modello di scheda (gli schermi virtuali e USB compaiono come copie della scheda vera con un LUID loro)
+inline bool stessaScheda(IDXGIAdapter1* a, IDXGIAdapter1* b) {
+    DXGI_ADAPTER_DESC1 x{}, y{};
+    return a && b && SUCCEEDED(a->GetDesc1(&x)) && SUCCEEDED(b->GetDesc1(&y)) && x.VendorId == y.VendorId && x.DeviceId == y.DeviceId && x.SubSysId == y.SubSysId && x.Revision == y.Revision;
+}
+
+// La scheda dello schermo del portatile, se e' acceso (da rilasciare; nullptr: non e' un portatile, o e' chiuso).
+// Windows da' come predefinita la scheda dello schermo principale: con il monitor esterno principale, collegato alla
+// NVIDIA, il dock andava a 27 fotogrammi al secondo, sulla Intel a 75 e 165. La causa era il limite di fotogrammi a 60
+// messo nel pannello NVIDIA: senza, anche la NVIDIA fa 75 sull'esterno (voce 294). La Intel resta la scelta perche' quel
+// limite non la tocca
+inline IDXGIAdapter1* schedaPortatile() {
+    UINT32 np = 0, nm = 0;
+    std::vector<DISPLAYCONFIG_PATH_INFO> p;
+    std::vector<DISPLAYCONFIG_MODE_INFO> m;
+    LONG r = ERROR_INSUFFICIENT_BUFFER;
+    for (int prova = 0; prova < 4 && r == ERROR_INSUFFICIENT_BUFFER; prova++) {   // (gli schermi possono cambiare fra le due chiamate)
+        if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return nullptr;
+        p.assign(np, {}); m.assign(nm, {});
+        r = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, p.data(), &nm, m.data(), nullptr);
+    }
+    if (r != ERROR_SUCCESS) return nullptr;
+    IDXGIAdapter1* trovata = nullptr;
+    for (UINT32 i = 0; i < np && !trovata; i++) {
+        const auto t = p[i].targetInfo.outputTechnology;
+        if (t != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL && t != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED &&
+            t != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED && t != DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS) continue;
+        const LUID l = p[i].targetInfo.adapterId;
+        IDXGIFactory1* f = nullptr; IDXGIAdapter1* ad = nullptr;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) return nullptr;
+        for (UINT j = 0; !trovata && f->EnumAdapters1(j, &ad) != DXGI_ERROR_NOT_FOUND; j++) {
+            DXGI_ADAPTER_DESC1 d{};
+            if (SUCCEEDED(ad->GetDesc1(&d)) && d.AdapterLuid.LowPart == l.LowPart && d.AdapterLuid.HighPart == l.HighPart && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) trovata = ad;
+            else ad->Release();
+        }
+        f->Release();
+    }
+    return trovata;
+}
+
+// La scheda su cui disegnare quando non e' quella predefinita (da rilasciare); nullptr: va bene la predefinita
+inline IDXGIAdapter1* schedaScelta() {
+    if (predefinita) return nullptr;
+    IDXGIAdapter1* a = schedaPortatile();
+    if (!a) return nullptr;
+    IDXGIFactory1* f = nullptr; IDXGIAdapter1* prima = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) { if (FAILED(f->EnumAdapters1(0, &prima))) prima = nullptr; f->Release(); }
+    if (!prima || stessaScheda(a, prima)) { a->Release(); a = nullptr; }
+    if (prima) prima->Release();
+    return a;
+}
+
+// device sulla scheda scelta, o sulla predefinita se non riesce
+inline HRESULT crea(UINT opzioni, ID3D11Device** dev, ID3D11DeviceContext** ctx) {
+    D3D_FEATURE_LEVEL fl;
+    if (IDXGIAdapter1* ad = schedaScelta()) {
+        // (con una scheda esplicita il tipo di driver dev'essere UNKNOWN)
+        const HRESULT hr = D3D11CreateDevice(ad, D3D_DRIVER_TYPE_UNKNOWN, nullptr, opzioni, nullptr, 0, D3D11_SDK_VERSION, dev, &fl, ctx);
+        ad->Release();
+        if (SUCCEEDED(hr)) return hr;
+    }
+    return D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, opzioni, nullptr, 0, D3D11_SDK_VERSION, dev, &fl, ctx);
+}
+
 // Creata alla prima richiesta; mai liberata (vive quanto FluidWin; se la GPU si perde FluidWin si riavvia da capo)
 inline const Condivisa& condivisa() {
     static Condivisa g = [] {
         Condivisa c;
-        D3D_FEATURE_LEVEL fl;
 #ifdef FLUIDWIN_D3D_DEBUG
         // (solo build di debug: livello di debug di D3D11, serve la funzione "Strumenti grafici" di Windows; senza, si va avanti normali)
-        if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_DEBUG,
-                                        nullptr, 0, D3D11_SDK_VERSION, &c.dev, &fl, &c.ctx))) {
+        if (SUCCEEDED(crea(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_DEBUG, &c.dev, &c.ctx))) {
             ID3D11InfoQueue* q = nullptr;
             if (SUCCEEDED(c.dev->QueryInterface(__uuidof(ID3D11InfoQueue), (void**)&q))) { q->SetMessageCountLimit(4096); q->Release(); }
         } else
 #endif
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                     nullptr, 0, D3D11_SDK_VERSION, &c.dev, &fl, &c.ctx))) return Condivisa{};
+        if (FAILED(crea(D3D11_CREATE_DEVICE_BGRA_SUPPORT, &c.dev, &c.ctx))) return Condivisa{};
         // latenza minima: un solo fotogramma in coda (come facevano dock e genio)
         IDXGIDevice1* d1 = nullptr;
         if (SUCCEEDED(c.dev->QueryInterface(__uuidof(IDXGIDevice1), (void**)&d1))) { d1->SetMaximumFrameLatency(1); d1->Release(); }
@@ -57,6 +120,30 @@ inline bool schedaDi(ID3D11Device* d, LUID& out) {
     if (ad) ad->Release();
     if (dd) dd->Release();
     return ok;
+}
+
+// la scheda di una device (da rilasciare)
+inline IDXGIAdapter1* schedaDi(ID3D11Device* d) {
+    IDXGIDevice* dd = nullptr; IDXGIAdapter* b = nullptr; IDXGIAdapter1* a = nullptr;
+    if (d && SUCCEEDED(d->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd)) && SUCCEEDED(dd->GetAdapter(&b)) &&
+        FAILED(b->QueryInterface(__uuidof(IDXGIAdapter1), (void**)&a))) a = nullptr;
+    if (b) b->Release();
+    if (dd) dd->Release();
+    return a;
+}
+
+// Portatile aperto con FluidWin gia' acceso sulla scheda del monitor esterno: quella giusta ora e' un'altra? Si guarda solo
+// a schermi cambiati (FluidWin si riavvia). Una volta sola per avvio: se la device li' non riesce non si riprova all'infinito
+inline bool schedaCambiata() {
+    static bool detto = false;
+    if (detto || predefinita || !condivisa().dev) return false;
+    IDXGIAdapter1* a = schedaPortatile();
+    if (!a) return false;
+    IDXGIAdapter1* mia = schedaDi(condivisa().dev);
+    detto = mia && !stessaScheda(a, mia);
+    if (mia) mia->Release();
+    a->Release();
+    return detto;
 }
 
 // Device sulla scheda 'l' per il dock (audit sul doppio schermo, causa A): sui portatili con due schede senza MUX il

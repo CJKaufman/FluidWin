@@ -25,6 +25,7 @@
 #include <dwmapi.h>
 #include <winhttp.h>
 #include "raggio.h"
+#include "invio.h"
 #include "sistema.h"
 #include "vetro.h"
 #include "vetro_dock.h"
@@ -453,7 +454,7 @@ static void tastiWin(WORD vk) {
     in[0].ki.wVk = VK_LWIN; in[1].ki.wVk = vk;
     in[2].ki.wVk = vk; in[2].ki.dwFlags = KEYEVENTF_KEYUP;
     in[3].ki.wVk = VK_LWIN; in[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, in, sizeof(INPUT));
+    invio::manda(in, 4);
 }
 
 // dialoghi dei giochi aperti (cicloDialogo, launcher.h): intanto la grafica del dock non cambia scheda video (i dialoghi
@@ -657,6 +658,8 @@ public:
     }
 
     // true se il dock deve disegnare il prossimo fotogramma (ingrandimento, rimbalzo, etichetta in movimento)
+    bool (*finestreInMoto)() = nullptr;   // una finestra si sta riducendo, ripristinando o ingrandendo (vedi controllaAnteprime)
+    bool (*finestraInMano)() = nullptr;   // l'utente sta trascinando una finestra (vedi controllaFinestre)
     bool serveFotogramma() const { return attivo && !nascostoSchermoIntero && !perso && (dirty || inMovimento || pannelloDaDisegnare() || launcherDaDisegnare()); }
     HMONITOR monitorAttuale() const { return monitor; }   // (ritmo dei fotogrammi per schermo)
 
@@ -878,6 +881,7 @@ public:
             lnc = launcherDaDisegnare();
             controllaGpu(sc->Present(vsync && !p && !lnc ? 1 : 0, 0));
             dirty = false;
+            velaVetro(tintaInVolo());   // (dopo il Present: la tinta piena c'e' gia' quando il vetro se ne va)
         }
         if (p && renderPannello()) controllaGpu(scP->Present(vsync && !lnc ? 1 : 0, 0));
         if (lnc && renderLauncher()) controllaGpu(scL->Present(vsync ? 1 : 0, 0));
@@ -1009,6 +1013,34 @@ public:
     }
 
     // La piu' bassa delle finestre del dock (il suo vetro, se sta sotto le icone): il genio va subito sotto, cosi' gli passa dietro
+    HWND finestraVetro() const { return vetro; }   // (--prova-present 7)
+    // Il genio vola subito sopra al dock e lascia libero il posto del vetro (vedi genio::Motore::sopraDi): qui il vetro
+    // di adesso. false: dock nascosto, o vetro allargato in un pannello o nel launcher (allora il genio resta sotto)
+    bool vetroDaScansare(RECT& r, float& raggio) const {
+        if (!attivo || !vetro || !IsWindowVisible(vetro) || centroDalDock || launcherDalDock || !GetWindowRect(vetro, &r)) return false;
+        raggio = RAGGIO;
+        return !IsRectEmpty(&r);
+    }
+    HWND finestraIcone() const { return icone; }
+    // Una finestra si sta ingrandendo o ripristinando su questo schermo: cambiando ogni fotogramma quello che sta dietro
+    // al vetro, DWM lo rifa' ogni volta, e sulla Vega 11 sono 2-3 fotogrammi persi per volo (0-1 senza vetro, misurato).
+    // rimediVetro, a bit (--prova-dock li cambia, solo con --log): 1 il dock che deve risalire aspetta sotto il bordo che il volo
+    // finisca; 2 durante il volo tinta piena al posto del vetro
+    static constexpr int RIMEDI = 1 | 2;
+    int rimediVetro = RIMEDI;
+    void finestraInVolo(bool si) {
+        si = si && attivo && rimediVetro;
+        if (si == inVolo) return;
+        inVolo = si; dirty = true;
+        if (!si) velaVetro(false);
+    }
+    // la finestra del genio mentre vola sopra al dock: rimettendosi in cima il dock resta sotto di lei (col mouse sul dock
+    // il vetro cambia e il dock si rimette in cima di continuo: riducendo il genio gli finiva di nuovo sotto)
+    void restaSotto(HWND genio) {
+        if (genioSopra && !genio) vetroDaRiposizionare = true;   // (finito il volo, di nuovo in cima)
+        if (!genioSopra != !genio) dirty = true;   // (l'etichetta col nome se ne va o torna)
+        genioSopra = genio;
+    }
     HWND finestraPiuBassa() const {
         for (HWND x = GetWindow(icone, GW_HWNDNEXT); x; x = GetWindow(x, GW_HWNDNEXT))
             if (x == vetro) return x;
@@ -1058,6 +1090,10 @@ public:
         // app a schermo intero (vedi schermoIntero): giu' anche col dock fisso, che altrimenti coprirebbe il video
         if (appSchermoIntero) { n = true; if (!*perche) snprintf(perche, sizeof(perche), "app a schermo intero"); }
         if (!forza && n == vuoleNascondersi) return;
+        // Finestra trascinata dall'utente: il dock scende una volta e risale quando la si lascia (chi lascia richiama
+        // controllaFinestre). Prima entrava e usciva a ogni passaggio, e le due superfici in moto insieme portavano la
+        // gelatina da 144 a 95-109 fotogrammi sullo schermo di una scheda integrata
+        if (!forza && !n && finestraInMano && finestraInMano()) return;
         // il dock e' su e qualcosa lo tiene su (anteprime, menu, pannelli) o il mouse e' sulle icone: resta su come se
         // fosse risalito dal bordo, e scende quando il mouse se ne va (controllaBordo). Prima scendeva subito, sotto
         // il mouse o con le anteprime ancora aperte
@@ -2620,11 +2656,15 @@ private:
             if (v.exe.empty() && v.aumid == L"Microsoft.Windows.Explorer") {
                 wchar_t w[MAX_PATH]; if (GetWindowsDirectoryW(w, MAX_PATH)) v.exe = minuscolo(std::wstring(w) + L"\\explorer.exe");
             }
-            // app di pacchetto fissata con un collegamento all'exe in WindowsApps: Windows non lascia aprire quell'exe
-            // direttamente (Accesso negato, Mixora), e dopo un aggiornamento l'exe sparisce. Si apre (e prende l'icona)
-            // dalla cartella delle app, che vale per ogni versione
-            if (v.exe.find(L"\\windowsapps\\") != std::wstring::npos) {
-                v.pacchetto = avvioPacchetto(v.exe);
+            // app di pacchetto fissata con un collegamento al suo exe in "Program Files\WindowsApps": Windows puo' rifiutare di
+            // aprirlo da li' (accesso negato, PR #68 di CJKaufman: Mixora), e dopo un aggiornamento quell'exe non c'e' piu'
+            // (niente icona, il clic non la apre). Si apre (e prende l'icona) dalla cartella delle app, che vale per ogni
+            // versione: con l'ID del collegamento se c'e' (un pacchetto puo' avere piu' app), altrimenti dal manifesto.
+            // Un collegamento con argomenti e l'exe presente resta com'e' (di la' gli argomenti si perderebbero), e anche
+            // gli alias in AppData\Local\Microsoft\WindowsApps, che si aprono normalmente
+            if (const size_t wa = v.exe.find(L"\\windowsapps\\"); wa != std::wstring::npos && v.exe.find(L"\\appdata\\") == std::wstring::npos &&
+                (v.argomenti.empty() || GetFileAttributesW(v.exe.c_str()) == INVALID_FILE_ATTRIBUTES)) {
+                v.pacchetto = v.aumid.find(L'!') != std::wstring::npos ? L"shell:AppsFolder\\" + v.aumid : avvioPacchetto(v.exe);
                 if (v.aumid.empty() && v.pacchetto.size() > 17) v.aumid = v.pacchetto.substr(17);   // dopo "shell:AppsFolder\"
             }
             // Squirrel fissato mentre era aperto: il collegamento punta a "app-<versione>\x.exe", cancellata dal
@@ -3086,7 +3126,33 @@ private:
         dc->SetTransform(D2D1::Matrix3x2F::Scale(s, s, {cx, cy}) * D2D1::Matrix3x2F::Translation(p.x - cx, p.y - cy));
     }
     void piano() { dc->SetTransform(base()); }
-    void posizionaFinestra() { const POINT o = origine(); SetWindowPos(icone, HWND_TOPMOST, o.x, o.y, finW(), finH(), SWP_NOACTIVATE); }
+    HWND genioSopra = nullptr;   // (vedi restaSotto)
+    bool inVolo = false, vetroVelato = false;   // (vedi finestraInVolo) vetroVelato: vetro tolto, c'e' la tinta piena
+    double tintaPiena = 0;                      // 0 vetro, 1 tinta piena: subito piena alla partenza, sfuma all'arrivo
+    bool tintaInVolo() const { return inVolo && (rimediVetro & 2) && !centroDalDock && !launcherDalDock; }
+    void velaVetro(bool si) {
+        if (si == vetroVelato || !vetro) return;
+        vetroVelato = si;
+        const BOOL v = si;
+        DwmSetWindowAttribute(vetro, DWMWA_CLOAK, &v, sizeof(v));
+        if (registro) scrivi(si ? "vetro tolto durante il volo" : "vetro rimesso");
+    }
+    double clicT = -10;          // ultimo clic su un'icona (secondi): subito dopo niente etichetta
+    // Durante il volo le icone non cambiano posto nell'ordine: e' il genio che torna sopra di loro, se serve. Prima erano
+    // le icone a mettersi dietro al genio, e se lui stava piu' in basso scendevano sotto al vetro finche' la chiamata
+    // dopo non spostava anche quello: di rado Windows componeva in mezzo, e per un fotogramma le icone erano sfocate
+    bool tieniSottoGenio() {
+        if (!genioSopra || !IsWindow(genioSopra)) return false;
+        for (HWND x = GetWindow(icone, GW_HWNDPREV); x; x = GetWindow(x, GW_HWNDPREV)) if (x == genioSopra) return true;
+        HWND prima = GetWindow(icone, GW_HWNDPREV);
+        SetWindowPos(genioSopra, prima ? prima : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        return true;
+    }
+    void posizionaFinestra() {
+        const POINT o = origine();
+        const UINT ordine = tieniSottoGenio() ? SWP_NOZORDER : 0;
+        SetWindowPos(icone, HWND_TOPMOST, o.x, o.y, finW(), finH(), SWP_NOACTIVATE | ordine);
+    }
     // il punto p dello schermo e' sul bordo del dock (o oltre, verso l'esterno) dello schermo r?
     bool sulBordo(POINT p, const RECT& r) const {
         switch (lato) {
@@ -3183,7 +3249,7 @@ private:
         } else bordoAltro = nullptr;
         float x = 0, ly = 0; logicoSchermo(pt, x, ly);   // (x lungo il bordo del dock, ly di traverso)
         const bool zonaDock = x >= zonaDockL - 10 * dpi && x <= zonaDockR + 10 * dpi;
-        if (sulBordo(pt, schermo) && PtInRect(&schermo, pt) && zonaDock) {
+        if (sulBordo(pt, schermo) && PtInRect(&schermo, pt) && zonaDock && !(tasti && finestraInMano && finestraInMano())) {
             // risalendo torna sopra a tutto (anche alle finestre "sempre in primo piano" ingrandite dopo di lui)
             if (!rivelato) {
                 rivelato = true; fuoriDal = -1; dirty = true; posizionaVetri();
@@ -3626,7 +3692,9 @@ private:
         }
         // con un pannello del centro di controllo aperto (anche dal notch) il dock resta su; scende quando si chiude
         const bool giu = !presaDock && (spostamento || (vuoleNascondersi && !rivelato && t > rivelaFino && !tenutoSu()));
+        const bool aspettaVolo = inVolo && (rimediVetro & 1) && !giu && yNascosto >= fuori - 1;   // (a volo finito: finestraInVolo)
         if (giu) movimento |= molla(yNascosto, velNascosto, fuori, 260, 0.9);
+        else if (aspettaVolo) { yNascosto = fuori; velNascosto = 0; }
         else movimento |= molla(yNascosto, velNascosto, 0, 340, 0.42);
         if (vuoleNascondersi && t <= rivelaFino) movimento = true;   // allo scadere della comparsa temporanea deve riscendere
 
@@ -3677,6 +3745,11 @@ private:
         if (!vetroComposto || (!sfondoDock.modalitaLiquidaAttiva() && !(centroDalDock || launcherDalDock)))
             vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi,
                                          tinta, opacita / 100.0f, luceBordo / 100.0f);
+        tintaPiena = tintaInVolo() ? 1 : verso(tintaPiena, 0, 0.05);
+        if (tintaPiena > 0) {
+            if (!tintaInVolo()) movimento = true;
+            vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi, tinta, (float)(0.85 * tintaPiena), 0);
+        }
         superficiePresa = fis({fondoL, fondoT, fondoR, fondoB});
         if (muoveDock) {
             const float cima = dim.empty() ? fondoT : std::min(fondoT,yb-*std::max_element(dim.begin(),dim.end()));
@@ -3967,11 +4040,16 @@ private:
             } else if (eWPlugin(v.avvio)) {
                 const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio));
                 etichettaTesto = (pw && !pw->tooltip.empty()) ? pw->tooltip : (pw && !pw->nome.empty() ? pw->nome : v.nome);
-            } else {
+            } else if (v.nome.find_first_not_of(L" \t\u00A0") != std::wstring::npos) {
                 etichettaTesto = v.nome;
+            } else {
+                // (nome vuoto o di soli spazi: niente etichetta, prima compariva un quadratino senza scritta)
+                etichettaTesto.clear();
             }
-            etichettaCx = (v.rett.left + v.rett.right) / 2; etichettaTop = v.rett.top - 12 * dpi;
-            etichettaVoluta = true;
+            if (!etichettaTesto.empty()) {
+                etichettaCx = (v.rett.left + v.rett.right) / 2; etichettaTop = v.rett.top - 12 * dpi;
+                etichettaVoluta = true;
+            }
         } else if (oraSopra && !oraPremuta && nessunaScheda()) {   // con un pannello aperto l'etichetta lo coprirebbe
             etichettaTesto = testoDataLunga;
             etichettaCx = (rettOra.left + rettOra.right) / 2; etichettaTop = rettOra.top - 10 * dpi;
@@ -3994,6 +4072,11 @@ private:
             etichettaTop = rettTesta.top - 12 * dpi;
             etichettaVoluta = !etichettaTesto.empty();
         }
+        // il genio vola sopra al dock (restaSotto) e la coprirebbe a meta': sfuma mentre parte e torna a volo finito
+        // (il volo parte un po' dopo il clic, e intanto l'etichetta compariva per un lampo al posto dell'anteprima chiusa)
+        const bool appenaCliccato = adesso() - clicT < 0.35;
+        if (genioSopra || appenaCliccato) etichettaVoluta = false;
+        if (appenaCliccato) movimento = true;   // (si ridisegna finche' non scade, cosi' torna se niente vola)
         const double et = verso(etichettaAlfa, etichettaVoluta ? 1.0 : 0.0, 0.025);
         if (et != etichettaAlfa) movimento = true;
         etichettaAlfa = et;
@@ -4794,6 +4877,7 @@ private:
     // notifiche (pannello dell'ora)
     notifiche::Lettore lettoreN;           // (sul thread principale: solo per togliere notifiche, che e' veloce)
     std::vector<notifiche::Notifica> listaN;
+    int scrollN = 0;                       // prima notifica mostrata (rotella del mouse); torna a 0 aprendo la vista
     bool permessoN = false;
     // Leggere le notifiche aspetta Windows ~1 s (GetNotificationsAsync, anche con poche notifiche): lo fa un thread a
     // parte. Il pannello si apre subito con l'ultimo elenco letto e si aggiorna quando arriva quello nuovo
@@ -5087,7 +5171,7 @@ private:
         INPUT in[2]{};
         in[0].type = in[1].type = INPUT_KEYBOARD;
         in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(2, in, sizeof(INPUT));
+        invio::mandaEAspetta(in, 2);
         char t[200];
         if (cosa.rfind(L"shell:AppsFolder\\", 0) == 0) {
             struct Lavoro { std::wstring aumid; std::vector<std::wstring> f; };
@@ -5440,33 +5524,12 @@ private:
 
     void posizionaVetri() {
         vetroDaRiposizionare = false;
-        HWND ordine[8]{};
-        int n = 0;
-        auto aggiungi = [&](HWND h) { if (h) ordine[n++] = h; };
-        if (centroDalDock) {
-            aggiungi(pannello);   // il contenuto del pannello, sopra il suo vetro (come ordinaPannello)
-            aggiungi(vetroPannello);
-        } else if (launcherDalDock) {
-            aggiungi(launcher);
-        }
-        aggiungi(icone);
-        aggiungi(vetro);
-        if (n == 0) return;
-        const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-        HDWP hdwp = BeginDeferWindowPos(n);
-        HWND dopo = HWND_TOPMOST;
-        if (hdwp) {
-            for (int i = 0; i < n && hdwp; i++) {
-                hdwp = DeferWindowPos(hdwp, ordine[i], dopo, 0, 0, 0, 0, f);
-                dopo = ordine[i];
-            }
-            if (hdwp && EndDeferWindowPos(hdwp)) return;
-        }
-        dopo = HWND_TOPMOST;
-        for (int i = 0; i < n; i++) {
-            SetWindowPos(ordine[i], dopo, 0, 0, 0, 0, f);
-            dopo = ordine[i];
-        }
+        if (!tieniSottoGenio()) SetWindowPos(icone, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (vetro) SetWindowPos(vetro, icone, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (centroDalDock) ordinaPannello();
+        // launcher nato dal dock: sopra le icone e quindi sopra il vetro del dock che gli fa da fondo (senza, il vetro
+        // sfocato finiva sopra il contenuto del launcher)
+        if (launcherDalDock && launcher) SetWindowPos(launcher, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     // ---- launcher: tutte le app, con la ricerca (tasto Win o icona "App" del dock) ----
@@ -7037,6 +7100,9 @@ private:
         const bool conFinestre = s >= 0 && s < (int)voci.size() && !voci[s].uscente && !voci[s].finestre.empty() && !anteprimaPropriaASchermoIntero(s) &&
                                  voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_ASHARK && voci[s].avvio != AVVIO_GITHUB && !eWPlugin(voci[s].avvio);
         if (s != antCandidata) { antCandidata = s; antSopraT = ora; }
+        // Una finestra si sta animando (ripristino col clic: il mouse e' gia' sull'icona): il mezzo secondo riparte da
+        // quando ha finito. Prima le anteprime si aprivano durante il volo e lo fermavano per 32-49 ms
+        if (!ant.aperta() && finestreInMoto && finestreInMoto()) { antSopraT = ora; return; }
         if (ant.aperta()) {
             ant.riconcilia();   // (via le schede delle finestre chiuse, anche con il mouse sopra)
             if (!ant.aperta()) return;
@@ -7061,7 +7127,10 @@ private:
     // dall'ultima (la piu' in fondo) alla prima, cosi' quella che era davanti torna davanti. Comandi postati: un'app
     // bloccata non ferma il dock. Le finestre di app elevate non si riducono (UIPI), come con il dock in generale
     std::vector<HWND> desktopRidotte, desktopCoda;
+    std::vector<HWND> desktopRimesse;   // rimesse dall'ultima cascata di ripristino (vedi rimessaDalDesktop)
     bool desktopRiduce = true;
+    ULONGLONG desktopT = 0;        // ultima finestra comandata
+    bool desktopAncora = false;    // Win+D premuto di nuovo mentre la cascata va: si inverte appena finisce
 
     std::vector<HWND> finestreDelDock() const {
         std::vector<HWND> tutte;
@@ -7093,13 +7162,46 @@ private:
     }
     void ripristinaDesktop() {
         desktopCoda.assign(desktopRidotte.rbegin(), desktopRidotte.rend());
+        desktopRimesse.clear();
         desktopRidotte.clear();
         desktopRiduce = false;
         if (registro) { char b[64]; snprintf(b, 64, "dock: ripristina le finestre, %zu", desktopCoda.size()); scrivi(b); }
         SetTimer(icone, TIMER_DESKTOP, 45, nullptr);
         passoDesktop();
     }
+public:
+    // Win+D (#56): con finestre aperte le riduce, altrimenti rimette quelle ridotte cosi'. false: lo deve fare Windows
+    // (niente da fare qui, o 'fuori' dice che una finestra resterebbe sul desktop). Durante la cascata un'altra pressione
+    // si ricorda e vale alla fine: le finestre appena comandate non sono ancora ridotte, e una parte resterebbe indietro
+    // h e' stata rimessa dalla cascata (Win+D o "Ripristina le finestre"): una ogni 45 ms, non tutte insieme come quando
+    // lo faceva Windows, quindi il ripristino ha il genio anche dalla terza in poi (vedi la raffica in suRipristina)
+    bool rimessaDalDesktop(HWND h) const {
+        return GetTickCount64() - desktopT < 1000 && std::find(desktopRimesse.begin(), desktopRimesse.end(), h) != desktopRimesse.end();
+    }
+    static constexpr ULONGLONG DESKTOP_RIPOSO = 350;   // ms dall'ultima finestra comandata: ormai e' ridotta (o rimessa)
+    bool desktopDaTastiera(const std::function<bool(const std::vector<HWND>&)>& fuori) {
+        if (!icone) return false;
+        if (appDaAggiornare) aggiornaApp();   // (una finestra appena aperta sarebbe "fuori dal dock")
+        if (!desktopCoda.empty() || GetTickCount64() - desktopT < DESKTOP_RIPOSO) {
+            desktopAncora = !desktopAncora;
+            SetTimer(icone, TIMER_DESKTOP, 45, nullptr);
+            return true;
+        }
+        const std::vector<HWND> aperte = finestreDelDock();
+        if (fuori(aperte)) return false;
+        if (!aperte.empty()) { mostraDesktop(); return true; }
+        if (!desktopRipristinabile()) return false;
+        ripristinaDesktop();
+        return true;
+    }
+private:
     void passoDesktop() {
+        if (desktopCoda.empty() && desktopAncora) {
+            if (GetTickCount64() - desktopT < DESKTOP_RIPOSO) return;   // (il timer ripassa)
+            desktopAncora = false;
+            if (desktopRiduce) ripristinaDesktop(); else mostraDesktop();
+            return;
+        }
         while (!desktopCoda.empty()) {
             const HWND h = desktopCoda.front();
             desktopCoda.erase(desktopCoda.begin());
@@ -7108,11 +7210,12 @@ private:
             // riduzione: con la copia preparata come per il clic sull'icona (riduci = riduciDalDock), altrimenti
             // SC_MINIMIZE postato arrivava senza niente di pronto e la riduzione era quella nativa, senza genio
             // (R20261119-205727-S3); se la copia non si puo' fare (genio spento, pausa), il comando normale
-            if (!desktopRiduce) PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE, 0);
+            if (!desktopRiduce) { PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE, 0); desktopRimesse.push_back(h); }
             else if (!riduci || !riduci(h)) PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+            desktopT = GetTickCount64();
             break;
         }
-        if (desktopCoda.empty()) KillTimer(icone, TIMER_DESKTOP);
+        if (desktopCoda.empty() && !desktopAncora) KillTimer(icone, TIMER_DESKTOP);
     }
 
     void menu(int i, POINT pt) {
@@ -7591,7 +7694,7 @@ private:
                     if (d->oraInPunto(x, y)) d->apriCentro(P_NOTIFICHE);
                 } else {
                     const int i = d->iconaInPunto(x, y);
-                    if (i >= 0 && i == d->premuta) d->clic(i);
+                    if (i >= 0 && i == d->premuta) { d->clicT = adesso(); d->clic(i); }
                 }
                 d->premuta = -1; d->oraPremuta = false; d->dirty = true;
                 return 0;
@@ -7617,7 +7720,7 @@ private:
                     if (!wcscmp(c, L"Shell_TrayWnd")) {
                         INPUT in[2]{}; in[0].type = in[1].type = INPUT_KEYBOARD;
                         in[0].ki.wVk = in[1].ki.wVk = VK_RETURN; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-                        SendInput(2, in, sizeof(INPUT));
+                        invio::manda(in, 2);
                     }
                 }
                 return 0;

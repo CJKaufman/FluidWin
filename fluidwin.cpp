@@ -200,21 +200,34 @@ struct Anim {
     // vecchia, ancorata in alto a sinistra (contenuto spostato, che non segue la finestra). La foto nuova arriva
     // sfumando sopra quella di prima
     stampa::Lavoro* rilettura = nullptr;   // foto in corso nel thread
+    genio::Motore::Carico* carico = nullptr;   // ... e poi mandata alle schede in un altro (vedi genio::Motore::Carico)
     RECT wrRilettura{};                    // rettangolo della finestra quando e' partita
     int riletture = 0;
+    // prima foto: quando riprovare (vedi fasciaNuova). lenti: fotogrammi in ritardo del volo, perZ il periodo
+    // dello schermo; tSfuma: da quando sfuma la foto di prima
+    int lenti = 0;
+    bool incerta = false;                  // la prima foto potrebbe avere ancora la pagina vecchia
+    double tRiprova = 0, tPasso = 0, perZ = 0, tSfuma = -1;
+    std::vector<UINT> bordoPrima;          // campioni del bordo destro e basso della finestra alla misura di prima
+    std::vector<UINT> dentroPrima;         // ... e una griglia sul suo contenuto (vedi dentroUguale)
     genio::Immagine fotoZVecchia;          // la foto sostituita, che sfuma
-    double tCambioZ = -1, alfaVecchia = 0;
-    // La foto di prima (impaginazione vecchia, giusta, solo rimpicciolita o allargata) resta sopra finche' la pagina
-    // alla misura nuova non si e' assestata (due riletture di fila uguali), poi sfuma
+    double tCambioZ = -1, alfaVecchia = 0, sfumaVecchia = 0.12;   // (sfumaVecchia: quanto dura, vedi rileggiFotoZoom)
+    // La foto di prima copre finche' non c'e' quella nuova, poi sfuma durante la crescita (tSfuma)
     std::vector<UINT> firmaZ;              // pochi pixel campione dell'ultima rilettura
-    bool assestata = false;
-    double tAssestata = -1, alfaPrima = 1;
+    LONG passati = 0;                      // gPassati all'inizio della preparazione (vedi invisibileInVolo)
+    double alfaPrima = 1;
+    double alfaFine = 0;                   // alfaPrima all'arrivo
+    double tFotoZ = -1, dtZ = 0;           // quando e' arrivata la prima foto alla misura nuova; tempo della curva (vedi primaFotoZoom)
 };
 
 // libera tutte le foto di un'animazione di ingrandimento (e la foto in corso, se c'e')
+static void lasciaFotoInCorso(Anim& a) {
+    if (a.rilettura) { stampa::abbandona(a.rilettura); a.rilettura = nullptr; }
+    if (a.carico) { genio::Motore::lasciaCarico(a.carico); a.carico = nullptr; }
+}
 static void liberaFotoZoom(Anim& a) {
     a.fotoZ.libera(); a.fotoPrima.libera(); a.fotoZVecchia.libera();
-    if (a.rilettura) { stampa::abbandona(a.rilettura); a.rilettura = nullptr; }
+    lasciaFotoInCorso(a);
 }
 
 static void logf(const char* fmt, ...);
@@ -231,7 +244,8 @@ static const ULONG_PTR FIRMA_SINISTRO = 0x464C5753;   // "FLWS": clic sinistro r
 static const int GTR_MAX = 6;
 static const ULONGLONG GTR_SCADENZA_MS = 350;
 static SRWLOCK gTrLock = SRWLOCK_INIT;                 // protegge tutto quello che segue (gancio e thread principale)
-struct Trattenuto { DWORD flag; POINT pt; DWORD ora; };  // MOUSEEVENTF_LEFTDOWN/LEFTUP, punto e ora dell'evento vero
+struct Trattenuto { DWORD flag; POINT pt; DWORD ora; bool mossa; DWORD dati; };  // MOUSEEVENTF_LEFTDOWN/LEFTUP (o un altro tasto o la rotella, con i suoi dati), punto e ora dell'evento vero; mossa: sempre con un movimento davanti (vedi voloCliccabile)
+static const DWORD TR_ROTELLE = MOUSEEVENTF_WHEEL | MOUSEEVENTF_HWHEEL;
 static Trattenuto gTrCoda[GTR_MAX]; static int gTrN = 0;   // eventi trattenuti, in ordine
 static int gTrInVolo = 0;                              // rimandati e non ancora passati dal gancio
 static ULONGLONG gTrDa = 0, gTrVoloDa = 0;             // quando e' stato trattenuto il primo / rimandato l'ultimo
@@ -239,14 +253,21 @@ static HWND gTrAttesa = nullptr;                       // preparazione in corso:
 static bool gTrIngoiaSu = false;                       // scartata una pressione senza il suo rilascio: il prossimo rilascio vero non passa
 // doppio clic armato: una pressione dentro gTrFascia entro gTrFino (e vicina a gTrPunto) si trattiene
 static RECT gTrFascia{}; static ULONGLONG gTrFino = 0; static POINT gTrPunto{}; static HWND gTrDoppioH = nullptr;
-static const int GTR_INPUT = GTR_MAX + 2;               // gli eventi, piu' l'ultimo movimento ed eventualmente quello nuovo
+static const int GTR_INPUT = 2 * GTR_MAX + 4;           // gli eventi (due voci quelli che non sono il tasto sinistro), l'ultimo movimento ed eventualmente quello nuovo
 // Anche i movimenti del mouse si trattengono finche' c'e' un clic trattenuto o in volo: ripartono dopo di lui (come
 // ultimo punto), cosi' un'app che legge GetCursorPos quando elabora il rilascio trova ancora il punto del rilascio
 // (R20261114-023921, resto di S3)
 static bool gTrMossa = false; static POINT gTrUltimo{};
-// Un solo responsabile per estrarre e rimandare: il thread del gancio (estrazione e SendInput senza messaggi in mezzo,
-// quindi nessun evento del gancio fra i due). Il thread principale toglie solo l'attesa e lo sveglia con
-// WM_TR_RIMANDA (R20261114-023921, resto di S2)
+// Dove passa il cursore mentre la coda riparte (dov'era, e il punto di ogni evento rimandato) e dove lo lascia: finche'
+// quell'invio non e' finito il cursore sta in uno dei primi, e gli eventi che arrivano valgono dall'ultimo. Con la sola
+// partenza, un clic arrivato mentre il cursore era tornato sul tasto ingrandisci valeva li' (1.6.2-k sul PC AMD: 20
+// sbagliati su 240, con "via libera" due volte in pochi millisecondi)
+static POINT gTrArrivo{}; static POINT gTrPunti[2 * GTR_MAX + 4]; static int gTrPuntiN = 0;
+static void segnaPunto(POINT p) { if (gTrPuntiN < (int)std::size(gTrPunti)) gTrPunti[gTrPuntiN++] = p; }
+// Un solo responsabile per estrarre: il thread del gancio. A mandarli e' il thread di invio.h: finche' un invio non e'
+// finito (gTrInviando) gli eventi nuovi si trattengono dietro, e quando finisce sveglia il gancio per il resto. Il
+// thread principale toglie solo l'attesa e lo sveglia con WM_TR_RIMANDA (R20261114-023921, resto di S2)
+static int gTrInviando = 0;   // (sotto gTrLock)
 static DWORD gThreadMouse = 0;
 static HANDLE gThreadMouseH = nullptr;   // all'uscita si aspetta che abbia rimandato e tolto il gancio (resto di S5)
 static const UINT WM_TR_RIMANDA = WM_APP + 42;
@@ -258,16 +279,41 @@ static const UINT WM_TR_SCARTA = WM_APP + 43;   // come WM_TR_RIMANDA, ma senza 
 // le due pressioni stanno nel tempo del doppio clic (R20261114-022427-S3, S4). Alla fine il cursore torna dov'e' adesso
 static LONG normaX(LONG x) { const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vw = std::max(2, GetSystemMetrics(SM_CXVIRTUALSCREEN)); return (LONG)std::lround((x - vx) * 65535.0 / (vw - 1)); }
 static LONG normaY(LONG y) { const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN), vh = std::max(2, GetSystemMetrics(SM_CYVIRTUALSCREEN)); return (LONG)std::lround((y - vy) * 65535.0 / (vh - 1)); }
+static const ULONG_PTR FIRMA_VOLO = 0x464C5756;   // "FLWV": altri tasti rimandati; il gancio li lascia passare, senza rimandarli un'altra volta
+static int altroRimandato(INPUT* in, const Trattenuto& e, bool mossa) {   // (il movimento a parte: insieme alla rotella non e' detto che valga prima)
+    int k = 0;
+    if (mossa) {
+        in[k] = INPUT{}; in[k].type = INPUT_MOUSE; in[k].mi.dx = normaX(e.pt.x); in[k].mi.dy = normaY(e.pt.y);
+        in[k].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK; in[k].mi.dwExtraInfo = FIRMA_SINISTRO;
+        k++;
+    }
+    in[k] = INPUT{}; in[k].type = INPUT_MOUSE; in[k].mi.dwFlags = e.flag; in[k].mi.mouseData = e.dati; in[k].mi.time = e.ora;
+    in[k].mi.dwExtraInfo = (e.flag & TR_ROTELLE) ? FIRMA_SINISTRO : FIRMA_VOLO;
+    return k + 1;
+}
+static bool diPassaggio(POINT p);
 static int prendiCodaTr(INPUT* in) {
     const int n = gTrN;
-    int k = 0;
+    int k = 0, sinistri = 0;
     // lo spostamento solo se serve: un WM_MOUSEMOVE in piu' a tasto premuto, anche nello stesso punto, per alcune app
     // e' l'inizio di un trascinamento (misurato con tipi.exe: una finestra ingrandita tornava normale)
-    POINT qui{}; GetCursorPos(&qui);
+    // (non leggibile con un altro desktop a schermo, UAC o blocco: senza, il cursore finiva a 0,0)
+    POINT qui{};
+    if (!GetCursorPos(&qui)) qui = n > 0 && n <= GTR_MAX ? gTrCoda[n - 1].pt : gTrMossa ? gTrUltimo : gTrArrivo;
+    const POINT partenza = diPassaggio(qui) ? gTrArrivo : qui;   // (a meta' dell'invio di prima il cursore e' su un suo punto)
+    if (gTrInviando <= 0) gTrPuntiN = 0;   // (altrimenti l'invio di prima non e' finito: valgono anche i suoi)
+    segnaPunto(qui);
+    for (int i = 0; i < n; i++) segnaPunto(gTrCoda[i].pt);
     for (int i = 0; i < n; i++) {
         in[k] = INPUT{}; in[k].type = INPUT_MOUSE;
+        if (!(gTrCoda[i].flag & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP))) {   // altro tasto o rotella
+            k += altroRimandato(in + k, gTrCoda[i], gTrCoda[i].mossa || gTrCoda[i].pt.x != qui.x || gTrCoda[i].pt.y != qui.y);
+            qui = gTrCoda[i].pt;
+            continue;
+        }
+        sinistri++;
         in[k].mi.dwFlags = gTrCoda[i].flag;
-        if (gTrCoda[i].pt.x != qui.x || gTrCoda[i].pt.y != qui.y) {
+        if (gTrCoda[i].mossa || gTrCoda[i].pt.x != qui.x || gTrCoda[i].pt.y != qui.y) {
             in[k].mi.dx = normaX(gTrCoda[i].pt.x); in[k].mi.dy = normaY(gTrCoda[i].pt.y);
             in[k].mi.dwFlags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
             qui = gTrCoda[i].pt;
@@ -275,16 +321,58 @@ static int prendiCodaTr(INPUT* in) {
         in[k].mi.time = gTrCoda[i].ora; in[k].mi.dwExtraInfo = FIRMA_SINISTRO;
         k++;
     }
-    if (gTrMossa && (gTrUltimo.x != qui.x || gTrUltimo.y != qui.y)) {   // dove e' andato il mouse intanto
+    // Dov'e' andato il mouse intanto; se nessun movimento e' passato dal gancio, dov'era: un programma puo' averlo spostato
+    // con SetCursorPos, che il gancio non vede. Senza, il cursore restava sul tasto del rilascio e il clic dopo cadeva li':
+    // letto come doppio clic nell'ingrandimento, finito alla finestra dietro nel ripristino (PC AMD, 13 dicembre 2026)
+    gTrArrivo = gTrMossa ? gTrUltimo : partenza;
+    if (gTrArrivo.x != qui.x || gTrArrivo.y != qui.y) {
         in[k] = INPUT{}; in[k].type = INPUT_MOUSE;
-        in[k].mi.dx = normaX(gTrUltimo.x); in[k].mi.dy = normaY(gTrUltimo.y);
+        in[k].mi.dx = normaX(gTrArrivo.x); in[k].mi.dy = normaY(gTrArrivo.y);
         in[k].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK; in[k].mi.dwExtraInfo = FIRMA_SINISTRO;
         k++;
     }
     gTrN = 0; gTrMossa = false;
-    gTrInVolo += n;   // (contano i tasti: i movimenti firmati passano e basta)
+    if (k) gTrInviando++;
+    gTrInVolo += sinistri;   // (contano i tasti sinistri: gli altri eventi firmati passano e basta)
     if (n) gTrVoloDa = GetTickCount64();
     return k;
+}
+// (con gTrLock preso) il punto vero di un tasto o di uno scatto: con i movimenti trattenuti, o non ancora tornati, il cursore
+// e' rimasto indietro e Windows da' quello
+static bool diPassaggio(POINT p) {   // un punto dell'invio in corso, non dov'e' il mouse
+    if (gTrInviando <= 0 && gTrInVolo <= 0) return false;
+    for (int i = 0; i < gTrPuntiN; i++) if (gTrPunti[i].x == p.x && gTrPunti[i].y == p.y) return true;
+    return false;
+}
+static POINT puntoVero(POINT pt) {
+    const bool passaggio = diPassaggio(pt);   // (il cursore intanto puo' essere gia' andato avanti: non si confronta)
+    if (gTrMossa) { POINT qui{}; return passaggio || (GetCursorPos(&qui) && pt.x == qui.x && pt.y == qui.y) ? gTrUltimo : pt; }
+    return passaggio ? gTrArrivo : pt;
+}
+// (con gTrLock preso) un movimento trattenuto. Trattenuto, il cursore non si muove e il prossimo riparte dallo stesso punto:
+// si sommano gli spostamenti (tenendo solo l'ultimo, il mouse perdeva strada e il clic dopo cadeva dov'era prima). Quelli
+// mandati da un programma, o da desktop remoto, possono essere punti assoluti: vale l'ultimo
+static void muoviTrattenuto(const MSLLHOOKSTRUCT& m) {
+    POINT qui{};
+    if ((m.flags & LLMHF_INJECTED) || GetSystemMetrics(SM_REMOTESESSION) || !GetCursorPos(&qui)) gTrUltimo = m.pt;
+    else {
+        const POINT da = gTrMossa ? gTrUltimo : diPassaggio(qui) ? gTrArrivo : qui;
+        const LONG vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        gTrUltimo.x = std::clamp<LONG>(da.x + m.pt.x - qui.x, vx, vx + std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN)) - 1);
+        gTrUltimo.y = std::clamp<LONG>(da.y + m.pt.y - qui.y, vy, vy + std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN)) - 1);
+    }
+    gTrMossa = true;
+}
+
+// (gancio, fuori dal lucchetto) quello che ha dato prendiCodaTr va al thread degli invii
+static void trInviato(UINT chiesti, UINT messi);
+static void mandaTr(const INPUT* in, int n) {
+    if (n <= 0 || invio::manda(in, n, trInviato)) return;
+    // invii bloccati: persi, ma niente resta ad aspettarli
+    AcquireSRWLockExclusive(&gTrLock);
+    if (gTrInviando > 0) gTrInviando--;
+    gTrInVolo = 0;
+    ReleaseSRWLockExclusive(&gTrLock);
 }
 
 // Thread principale: la finestra e' coperta (o la preparazione e' finita): niente piu' attesa, e il thread del gancio
@@ -384,9 +472,16 @@ static const wchar_t* NOME_PRONTO = L"Local\\FluidWin.Pronto";
 static bool prontoAltrui() {
     const HANDLE e = OpenEventW(SYNCHRONIZE, FALSE, NOME_PRONTO);
     if (!e) return false;
+    const bool acceso = WaitForSingleObject(e, 0) == WAIT_OBJECT_0;
     CloseHandle(e);
-    return true;
+    return acceso;
 }
+// Un FluidWin morto a meta' (un thread fermo nel kernel, vedi threadPrincipaleDi) tiene aperto il segnale per sempre: lo
+// spegne chi prende il mutex dell'istanza, altrimenti ogni avvio dopo uscirebbe subito fino al riavvio del PC
+static void spegniPronto() {
+    if (const HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, NOME_PRONTO)) { ResetEvent(e); CloseHandle(e); }
+}
+static void lasciaIstanza(HANDLE mutex) { spegniPronto(); ReleaseMutex(mutex); }
 
 // cartella temporanea con la barra finale, di qualsiasi lunghezza. Prima un buffer MAX_PATH con wcscat: una TEMP lunga
 // 250 caratteri piu' il nome del file sforava l'array sullo stack (R20261121-001054-S3)
@@ -538,8 +633,90 @@ static bool nascondibile(HWND h) {
     return GetLayeredWindowAttributes(h, &k, &a, &fl) && (fl & LWA_ALPHA) && !(fl & LWA_COLORKEY) && a > 0;
 }
 
+// ---- Finestra invisibile del tutto durante il volo ----
+// Ad alfa 1 DWM compone comunque tutta la finestra sotto la foto: su una Vega 11 a 2560x1440 l'ingrandimento andava a
+// 58-72 fotogrammi al secondo, ad alfa 0 (e con una foto sola) a 102-124. Ma ad alfa 0 Windows la salta nell'hit test e il
+// clic andrebbe alla finestra dietro (vedi ALFA_INVISIBILE). Quindi, per il tempo del volo:
+//  - alla prima pressione o rotella il gancio del mouse la riporta ad alfa 1 e rimanda quell'evento dietro a un movimento
+//    nello stesso punto. Lasciarlo passare non basta: Windows lo da' alla finestra trovata all'ultimo movimento (lo
+//    scudo) e, quando lo scudo lo ritira, sotto il mouse c'e' gia' la finestra vera e il clic si perde (contando i
+//    messaggi arrivati all'app: 18 prove sbagliate su 24; WindowFromPoint invece diceva gia' quella giusta);
+//  - subito sotto di lei c'e' lo scudo, una finestra nostra senza superficie (a DWM non costa niente) che prende quello che
+//    il gancio non vede o lascia stare: passaggi del mouse, rilasci, tocco e penna non arrivano a chi sta dietro.
+// Una finestra alla volta; senza gancio, o con lo scudo occupato da un'altra, resta l'alfa 1 di prima
+static HHOOK gHookMouse = nullptr;
+static SRWLOCK gVoloLock = SRWLOCK_INIT;
+static HWND gVoloH = nullptr;    // (sotto gVoloLock: la azzera anche il gancio)
+static ULONGLONG gVoloFino = 0;  // (sotto gVoloLock) a volo finito gli eventi si rimandano ancora fino a qui
+static const ULONGLONG CODA_VOLO_MS = 150;
+// Pressioni e scatti di rotella veri visti dal gancio fuori da un volo (non la seconda pressione di un doppio clic sulla
+// barra, che e' lei a far partire l'ingrandimento). L'app li legge quando puo': se intanto la finestra passa ad alfa 0,
+// Windows non gliela trova piu' sotto il mouse e si perdono (persi quelli da 1 a 4 ms prima del volo; sulla Vega 11, con
+// l'app piu' lenta, 10 su 18)
+static LONG gPassati = 0;        // (sotto gVoloLock)
+static LONG passatiFinora() { AcquireSRWLockShared(&gVoloLock); const LONG n = gPassati; ReleaseSRWLockShared(&gVoloLock); return n; }
+// Finestra trascinata con la gelatina: ad alfa 1 DWM la compone intera sotto la foto, a ogni spostamento. Su una Vega 11 a
+// 2560x1440 una finestra di 1800x1000 andava a 96-118 spostamenti al secondo, ad alfa 0 a 139-140 (carico di DWM da 85% a
+// 40%). Finche' il tasto e' premuto il mouse e' di chi l'ha catturato e l'hit test non conta; al rilascio il gancio la
+// riporta ad alfa 1 prima che Windows lo veda, cosi' il clic dopo trova lei e non la finestra dietro
+static HWND gPresaH = nullptr;      // (sotto gVoloLock: la azzera anche il gancio)
+static bool gTastoPreso = false;    // (sotto gVoloLock) sinistro o destro premuto, visto dal gancio
+static void presaMouse(bool giu) {  // (thread del gancio)
+    AcquireSRWLockExclusive(&gVoloLock);
+    gTastoPreso = giu;
+    if (!giu && gPresaH) { SetLayeredWindowAttributes(gPresaH, 0, ALFA_INVISIBILE, LWA_ALPHA); gPresaH = nullptr; }
+    ReleaseSRWLockExclusive(&gVoloLock);
+}
+static void lasciaPresa(HWND h) {   // (thread principale, prima di cambiarle l'alfa)
+    AcquireSRWLockExclusive(&gVoloLock);
+    if (gPresaH == h) gPresaH = nullptr;
+    ReleaseSRWLockExclusive(&gVoloLock);
+}
+static void nonContare() { AcquireSRWLockExclusive(&gVoloLock); gPassati--; ReleaseSRWLockExclusive(&gVoloLock); }
+static HWND gScudo = nullptr, gScudoDi = nullptr;   // (thread principale)
+static bool creaScudo() {
+    if (gScudo) return true;
+    WNDCLASSW c{};
+    c.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+        return m == WM_MOUSEACTIVATE ? MA_NOACTIVATEANDEAT : DefWindowProcW(h, m, w, l);
+    };
+    c.hInstance = GetModuleHandleW(nullptr); c.lpszClassName = L"FluidWin.Scudo"; c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    RegisterClassW(&c);
+    gScudo = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, c.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, c.hInstance, nullptr);
+    return gScudo != nullptr;
+}
+// il volo di h e' finito: da qui il gancio non la tocca piu' (prima di cambiarle l'alfa, o la sua scrittura arriverebbe dopo)
+static void lasciaVolo(HWND h) {
+    lasciaPresa(h);
+    if (gScudoDi != h) return;
+    AcquireSRWLockExclusive(&gVoloLock);
+    if (gVoloH == h) gVoloH = nullptr;
+    // Lo scudo c'e' ancora, e anche tolto Windows da' la pressione alla finestra trovata all'ultimo movimento finche' il
+    // mouse non si muove: senza questa coda un clic proprio all'arrivo non arrivava a nessuno (RX 7700 XT, 4 su 96)
+    gVoloFino = GetTickCount64() + CODA_VOLO_MS;
+    ReleaseSRWLockExclusive(&gVoloLock);
+}
+static void togliScudo(HWND h) {
+    if (gScudoDi != h || !h) return;
+    ShowWindow(gScudo, SW_HIDE);
+    gScudoDi = nullptr;
+    AcquireSRWLockExclusive(&gVoloLock);
+    gVoloFino = GetTickCount64() + CODA_VOLO_MS;
+    ReleaseSRWLockExclusive(&gVoloLock);
+}
+// (thread del gancio) una pressione o la rotella durante il volo: la finestra torna cliccabile prima che Windows scelga
+static bool voloCliccabile(bool vero) {   // (vero: non rimandato da noi. true: era in volo, o lo era un attimo fa: va rimandato)
+    AcquireSRWLockExclusive(&gVoloLock);
+    const bool inVolo = gVoloH != nullptr || GetTickCount64() < gVoloFino;
+    if (gVoloH) { SetLayeredWindowAttributes(gVoloH, 0, ALFA_INVISIBILE, LWA_ALPHA); gVoloH = nullptr; }
+    if (vero && !inVolo) gPassati++;
+    ReleaseSRWLockExclusive(&gVoloLock);
+    return inVolo;
+}
+
 // Rende la finestra vera trasparente (con l'alfa indicato); false se non si puo'
 static bool rendiLayered(HWND h, BYTE alfa) {
+    lasciaVolo(h);
     // il thread che toglie il nostro stile layered non ha ancora finito: niente animazione (lo stile cambierebbe sotto
     // l'animazione), e la finestra non va scambiata per una layered di suo
     if (GetPropW(h, PROP_STILE)) { logf("stile layered ancora da togliere %p: niente trasparenza", h); return false; }
@@ -577,15 +754,51 @@ static bool rendiLayered(HWND h, BYTE alfa) {
         if (!GetPropW(h, PROP_ALFA)) SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED);
         RemovePropW(h, PROP_NASCOSTA); RemovePropW(h, PROP_ALFA);
         gNascoste.erase(h);
+        togliScudo(h);
         return false;
     }
+    togliScudo(h);
     return true;
 }
 
 static void alfaFinestra(HWND h, BYTE alfa) {
     if (!GetPropW(h, PROP_NASCOSTA)) return;
+    lasciaVolo(h);
     if (const INT_PTR orig = (INT_PTR)GetPropW(h, PROP_ALFA)) alfa = (BYTE)std::max<INT_PTR>(alfa > 0 ? 1 : 0, alfa * orig / 255);   // (mai 0 se non si chiede 0: vedi ALFA_INVISIBILE)
     SetLayeredWindowAttributes(h, 0, alfa, LWA_ALPHA);
+    togliScudo(h);   // (dopo: finche' la finestra e' ad alfa 0 serve lui)
+}
+
+// Invisibile del tutto finche' la si trascina (vedi gPresaH). Solo col gancio attivo, il tasto premuto e il mouse catturato
+// dal thread della finestra: un'app che si sposta da sola senza catturarlo, ad alfa 0 non riceverebbe piu' i movimenti.
+// Resta ad ALFA_INVISIBILE in tutti gli altri casi (trascinata con la tastiera, col tocco)
+static void invisibileInPresa(HWND h) {
+    GUITHREADINFO gi{}; gi.cbSize = sizeof(gi);
+    if (!gHookMouse || !GetPropW(h, PROP_NASCOSTA) || !GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gi) || !gi.hwndCapture) return;
+    AcquireSRWLockExclusive(&gVoloLock);
+    const bool si = gTastoPreso;
+    if (si) { gPresaH = h; SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA); }
+    ReleaseSRWLockExclusive(&gVoloLock);
+    if (gLog) logf("gelatina %p: finestra %s", h, si ? "invisibile del tutto finche' la si trascina" : "cliccabile (tasto gia' lasciato)");
+}
+
+// Invisibile per il tempo di un'animazione che la copre: alfa 0 con lo scudo, se si puo'; se no ALFA_INVISIBILE
+// passati: i clic contati quando e' cominciata la preparazione; se ne e' passato un altro, l'app forse non l'ha ancora letto e
+// questo volo resta ad ALFA_INVISIBILE (-1: non si guarda)
+static void invisibileInVolo(HWND h, LONG passati = -1) {
+    RECT r{};
+    if (!GetPropW(h, PROP_NASCOSTA)) return;
+    if (!gHookMouse || (gScudoDi && gScudoDi != h) || !creaScudo() || !GetWindowRect(h, &r) ||
+        !SetWindowPos(gScudo, h, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)) { alfaFinestra(h, ALFA_INVISIBILE); return; }
+    gScudoDi = h;
+    AcquireSRWLockExclusive(&gVoloLock);
+    const bool clic = passati >= 0 && gPassati != passati;
+    if (!clic) { gVoloH = h; SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA); }
+    ReleaseSRWLockExclusive(&gVoloLock);
+    if (clic) {   // (la finestra e' gia' ad ALFA_INVISIBILE dalla preparazione; lo scudo non serve)
+        ShowWindow(gScudo, SW_HIDE); gScudoDi = nullptr;
+        logf("volo con la finestra cliccabile %p: un clic o la rotella appena prima", h);
+    }
 }
 
 // Toglie lo stile layered aggiunto da noi, in un thread: SetWindowLongPtr aspetta l'app senza limite (vedi altrui.h),
@@ -639,6 +852,8 @@ static void stileTolto(HWND h, bool tolto) {
 // e con le animazioni native
 static void rendiVisibileFinestra(HWND h) {
     riaccendiTransizioniNative(h);
+    lasciaVolo(h);
+    struct Scudo { HWND h; ~Scudo() { togliScudo(h); } } scudo{h};   // (via in ogni uscita, a finestra gia' opaca)
     if (!GetPropW(h, PROP_NASCOSTA)) { gNascoste.erase(h); return; }
     if (const INT_PTR orig = (INT_PTR)GetPropW(h, PROP_ALFA)) {
         SetLayeredWindowAttributes(h, 0, (BYTE)orig, LWA_ALPHA);   // layered per conto suo: resta layered
@@ -1308,6 +1523,8 @@ struct Gelatina {
     bool nascosta = false;        // finestra vera resa trasparente
     bool rinascondi = false;      // ripresa mentre ricompariva: la finestra torna trasparente fra un paio di fotogrammi
     bool lasciata = false;        // fine del trascinamento
+    bool presa = false;           // gia' chiesto di renderla invisibile del tutto, per questa presa (invisibileInPresa)
+    int diverse = 0;              // letture di fila con una misura diversa da quella iniziale (vedi misuraDiversa)
     double tFase = 0, tUltimo = 0;
     double alza = 0;              // 0..1: l'ombra passa da "posata" a "sollevata" mentre la si tiene (e torna lasciandola)
     std::vector<genio::Vertice> maglia, ombra;
@@ -1382,12 +1599,16 @@ static void aggiornaViva(Gelatina& g) {
     // al 150%: 266 "disegni lenti", quasi tutti durante la gelatina col contenuto vivo). Le fa preparaCopia, una
     // volta, se l'immagine passa al genio
     if (!g.cattura->copia(ctx, g.viva.tex, 0, 0, RECT{0, 0, g.viva.w, g.viva.h})) return;
+    g.viva.versione++;
     g.vivaPronta = true; g.immaginiVive++;
 }
 
 // rettangolo visibile della gelatina adesso: quello della finestra meno i bordi invisibili misurati all'inizio
+static const int SCARTO_MISURA = 8;   // px: sotto, puo' essere una lettura a meta' spostamento (vedi misuraDiversa)
 static RECT rettGelatina(const Gelatina& g) {
     RECT f{}; GetWindowRect(g.hwnd, &f);
+    const LONG w = g.inizioFin.right - g.inizioFin.left, h = g.inizioFin.bottom - g.inizioFin.top;
+    if (std::abs(f.right - f.left - w) <= SCARTO_MISURA && std::abs(f.bottom - f.top - h) <= SCARTO_MISURA) { f.right = f.left + w; f.bottom = f.top + h; }
     return {f.left + g.bordi.left, f.top + g.bordi.top, f.right - g.bordi.right, f.bottom - g.bordi.bottom};
 }
 
@@ -1409,6 +1630,13 @@ static HWND gTrascinoApp = nullptr;
 // (il thread togliStile non aveva finito). Prima il trascinamento restava senza gelatina fino al successivo; ora si
 // riprova a ogni spostamento dello stesso trascinamento, dalla posizione di quel momento (R20261114-011820-S9)
 static HWND gGelatinaRiprova = nullptr;
+// La foto della pressione (preparaZoom) e' ancora in corso e la gelatina aspetta quella, invece di farne un'altra: in quel
+// momento uno spostamento non la annulla. Al massimo 0,1 s dalla pressione, poi si fa come senza
+static bool fotoPerGelatina(const Anim* a) {
+    if (!a || a->hwnd != gGelatinaRiprova || !a->zoomAtteso || a->coprire || a->chiudi || a->attesa != 0 || ora() - a->t0 > 0.1) return false;
+    RECT wr;
+    return GetWindowRect(a->hwnd, &wr) && wr.right - wr.left == a->fin.right - a->fin.left && wr.bottom - wr.top == a->fin.bottom - a->fin.top;
+}
 
 static void suInizioSpostamento(HWND h) {
     gInSpostamento = h;
@@ -1433,7 +1661,7 @@ static void suInizioSpostamento(HWND h) {
         if (!PtInRect(&v, pt)) { logf("gelatina %p: afferrata dal bordo (ridimensionamento), non ripresa", h); return; }
         g->u0 = std::clamp((pt.x - v.left) / (double)std::max(1L, v.right - v.left), 0.0, 1.0);
         g->v0 = std::clamp((pt.y - v.top) / (double)std::max(1L, v.bottom - v.top), 0.0, 1.0);
-        g->lasciata = false;
+        g->lasciata = false; g->presa = false;
         // la foto torna a schermo, poi sparisce la finestra. Senza diretta la tavola riparte dalla foto e risfuma: era gia'
         // ricomparsa la finestra vera, e la tavola piena tornava sopra di colpo (segnalato dall'utente: "la dissolvenza
         // iniziale non c'e'", riprendendo la finestra entro un secondo dal rilascio)
@@ -1466,7 +1694,19 @@ static void suInizioSpostamento(HWND h) {
                std::clamp(g.inizioFin.right - g.inizio.right, 0L, 24L), std::clamp(g.inizioFin.bottom - g.inizio.bottom, 0L, 24L)};
     const double t1 = ora();
     gGenio.fotoDaSchermo = false;
-    if (!gGenio.cattura(h, g.inizio, g.foto, true)) { no("foto non riuscita"); return; }
+    // La pressione sulla barra ha gia' fatto partire la foto per un possibile doppio clic (preparaZoom): se e' pronta si usa
+    // quella, la stessa texture. Rifarla ferma il ciclo per 22-32 ms (RX 7700 XT + Vega 11) proprio alla partenza. La
+    // preparazione resta com'e': la pressione puo' ancora diventare un doppio clic
+    // Se e' ancora in corso si aspetta quella: la gelatina parte appena e' pronta (vedi fotoPerGelatina)
+    const Anim* pr = animDi(h);
+    const HWND riprovaPrima = gGelatinaRiprova;
+    gGelatinaRiprova = h;
+    if (fotoPerGelatina(pr)) return;
+    gGelatinaRiprova = riprovaPrima;
+    const bool pronta = pr && pr->zoomAtteso && pr->attesa == 1 && pr->fotoPrima.srv && ora() - pr->t0 < 0.6 &&
+                        pr->da.right - pr->da.left == g.inizio.right - g.inizio.left && pr->da.bottom - pr->da.top == g.inizio.bottom - g.inizio.top;
+    if (pronta) g.foto = pr->fotoPrima.condivisa();
+    else if (!gGenio.cattura(h, g.inizio, g.foto, true)) { no("foto non riuscita"); return; }
     if (gGenio.fotoDaSchermo) logf("gelatina %p: foto presa dallo schermo", h);
     const double w = g.inizio.right - g.inizio.left, hh = g.inizio.bottom - g.inizio.top;
     g.u0 = (pt.x - g.inizio.left) / w; g.v0 = (pt.y - g.inizio.top) / hh;
@@ -1480,7 +1720,7 @@ static void suInizioSpostamento(HWND h) {
     if (gGelatinaRiprova == h) { gGelatinaRiprova = nullptr; logf("gelatina partita al nuovo tentativo %p", h); }
     gGelatine.push_back(std::move(g));
     avviaViva(gGelatine.back());
-    logf("gelatina pronta %p (foto %.1f ms)", h, (ora() - t1) * 1000);
+    logf("gelatina pronta %p (foto %s%.1f ms)", h, pronta ? "gia' fatta alla pressione, " : "", (ora() - t1) * 1000);
 }
 
 // ---- affiancamento (affianca.h): trascinamento sui bordi e Win+Sinistra/Destra ----
@@ -1488,6 +1728,8 @@ static affianca::Anteprima gAffAnteprima;
 static HWND gAffH = nullptr;                    // finestra trascinata (spostamento, non ridimensionamento)
 static affianca::Zona gAffZona = affianca::NESSUNA;
 static HMONITOR gAffMon = nullptr;
+static bool misuraDiversa(int dw, int dh, int& volte);
+static int gAffDiverse = 0;
 static SIZE gAffMisura{};                       // misura della finestra all'inizio del trascinamento (0: non ancora)
 static float gAffDpi = 0;                       // scala dello schermo su cui stava quando e' stata presa la misura
 static bool gAffAttivo = false;                 // affiancamento di FluidWin acceso (Snap di Windows spento)
@@ -1547,7 +1789,7 @@ static void affiancaPasso() {
         // ridimensionamento dell'utente: la misura di riferimento si aggiorna (R20261116-011042-S2)
         const float dpiOra = vetro::dpiMonitor(MonitorFromWindow(gAffH, MONITOR_DEFAULTTONEAREST));
         if (!gAffMisura.cx || std::fabs(dpiOra - gAffDpi) > 0.01f) { gAffMisura = s; gAffDpi = dpiOra; }
-        else if (s.cx != gAffMisura.cx || s.cy != gAffMisura.cy) {
+        else if (misuraDiversa(s.cx - gAffMisura.cx, s.cy - gAffMisura.cy, gAffDiverse)) {
             logf("affianca %p: cambiata di misura durante il trascinamento, niente casella", gAffH);
             KillTimer(gMessaggi, 24); gAffAnteprima.togli(); gAffH = nullptr; gAffZona = affianca::NESSUNA; return;
         }
@@ -1574,7 +1816,7 @@ static void affiancaInizio(HWND h) {
     gAffH = h;
     // misura di partenza (per riconoscere un ridimensionamento): da ingrandita la si prende appena Windows la rimette
     // normale sotto il mouse (all'inizio del trascinamento cambia misura per conto suo)
-    gAffMisura = {};
+    gAffMisura = {}; gAffDiverse = 0;
     gAffDpi = vetro::dpiMonitor(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST));
     if (RECT wr; !IsZoomed(h) && GetWindowRect(h, &wr)) gAffMisura = {wr.right - wr.left, wr.bottom - wr.top};
     SetTimer(gMessaggi, 24, 15, nullptr);
@@ -1722,7 +1964,8 @@ static double gIngrDa = 0;         // da quando il mouse e' fermo li'
 static void controllaTastoIngrandisci() {
     if (!gAffAttivo || gPausa || gAffRiquadro.aperta() || gAffH ||
         ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) { gIngrH = nullptr; return; }
-    POINT p; GetCursorPos(&p);
+    POINT p{};
+    if (!GetCursorPos(&p)) { gIngrH = nullptr; return; }   // (richiesta UAC o schermo bloccato, vedi controllaAngolo)
     // cursore fermo e nessuna attesa sul tasto in corso: niente da cambiare (prima WindowFromPoint e le misure della
     // finestra 16 volte al secondo anche a mouse immobile; revisione di Gemini 2.4, 29/11)
     static POINT ultimo{LONG_MIN, LONG_MIN};
@@ -1774,7 +2017,7 @@ static void aggiornaAffiancamento() {
     if (vuole == gAffAttivo) return;
     // acceso solo se lo Snap di Windows e' davvero spento: con tutti e due attivi reagirebbero allo stesso
     // trascinamento (R20261121-001054-S15). Non riuscito: si riprova alla prossima applicazione delle impostazioni
-    if (vuole) { gAffAttivo = affianca::spegniSnap(); return; }
+    if (vuole) { gAffAttivo = affianca::spegniSnap(); if (gAffAttivo) gAffAnteprima.prepara(); return; }
     gAffAttivo = false;
     { affianca::rimettiSnap(); gAffAnteprima.subito(); gAffRiquadro.chiudi(); gAffH = nullptr; KillTimer(gMessaggi, 24); }
 }
@@ -1783,7 +2026,11 @@ static void suFineSpostamento(HWND h) {
     if (h == gGelatinaRiprova) gGelatinaRiprova = nullptr;
     if (h == gDaIngrandita) gDaIngrandita = nullptr;
     if (h == gInSpostamento) gInSpostamento = nullptr;
-    if (Gelatina* g = gelatinaDi(h)) { g->lasciata = true; if (g->fase == 0) { g->fase = 1; g->tFase = ora(); } }
+    if (Gelatina* g = gelatinaDi(h)) {
+        g->lasciata = true;
+        if (g->fase == 0) { g->fase = 1; g->tFase = ora(); }
+        if (g->nascosta) alfaFinestra(h, ALFA_INVISIBILE);   // (di solito l'ha gia' fatto il gancio; con Esc no)
+    }
 }
 
 static void liberaGelatina(Gelatina& g) {
@@ -1792,6 +2039,17 @@ static void liberaGelatina(Gelatina& g) {
     g.foto.libera();
 }
 
+// Prova (solo con --log). --prova-gelatina-uno: la finestra vera resta ad alfa 1 anche mentre la si trascina, com'era prima
+static bool gProvaGelUno = false;
+
+// La misura e' cambiata davvero? Letta mentre la finestra si sposta, GetWindowRect ogni tanto da' 1-4 pixel in piu' o in
+// meno per un istante (angoli di due momenti diversi), e la gelatina si spegneva a meta' trascinamento (3 volte su 18 col
+// mouse a 1000 movimenti al secondo). Si crede solo a una differenza che resta per piu' letture di fila
+static bool misuraDiversa(int dw, int dh, int& volte) {
+    const int d = std::max(std::abs(dw), std::abs(dh));
+    if (!d) { volte = 0; return false; }
+    return ++volte >= (d > SCARTO_MISURA ? 2 : 6);
+}
 static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
     for (auto it = gGelatine.begin(); it != gGelatine.end();) {
         Gelatina& g = *it;
@@ -1804,9 +2062,10 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
         if (!finita && g.fase == -1) {
             RECT f; GetWindowRect(g.hwnd, &f);
             // la finestra cambia dimensione: e' un ridimensionamento, niente gelatina
-            if (f.right - f.left != g.inizioFin.right - g.inizioFin.left || f.bottom - f.top != g.inizioFin.bottom - g.inizioFin.top) {
+            if (misuraDiversa((f.right - f.left) - (g.inizioFin.right - g.inizioFin.left), (f.bottom - f.top) - (g.inizioFin.bottom - g.inizioFin.top), g.diverse)) {
                 finita = true; logf("gelatina: ridimensionamento %p", g.hwnd);
             }
+            else if (g.diverse) {}   // (da confermare: intanto non parte)
             else if (f.left != g.inizioFin.left || f.top != g.inizioFin.top) { g.fase = 0; logf("gelatina in movimento %p", g.hwnd); }
             else if (g.lasciata) finita = true;   // solo un clic sulla barra del titolo
         }
@@ -1815,7 +2074,7 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
             // schermo, passaggio a uno schermo con un'altra scala, ripresa dal bordo interno): la foto si stirerebbe e si
             // ripiegherebbe. Torna subito la finestra vera, che Windows ridimensiona col suo contenuto
             RECT f;
-            if (GetWindowRect(g.hwnd, &f) && (f.right - f.left != g.inizioFin.right - g.inizioFin.left || f.bottom - f.top != g.inizioFin.bottom - g.inizioFin.top)) {
+            if (GetWindowRect(g.hwnd, &f) && misuraDiversa((f.right - f.left) - (g.inizioFin.right - g.inizioFin.left), (f.bottom - f.top) - (g.inizioFin.bottom - g.inizioFin.top), g.diverse)) {
                 finita = true; logf("gelatina: cambiata di misura in movimento %p, torna la finestra vera", g.hwnd);
             }
         }
@@ -1892,6 +2151,7 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
                 if (rendiLayered(g.hwnd, ALFA_INVISIBILE)) g.nascosta = true;
                 else { logf("gelatina: finestra non nascondibile %p", g.hwnd); liberaGelatina(g); it = gGelatine.erase(it); continue; }
             }
+            if (g.fase == 0 && g.nascosta && !g.rinascondi && !g.presa) { g.presa = true; if (!gProvaGelUno) invisibileInPresa(g.hwnd); }
             // griglia della foto e, sotto, quella dell'ombra: un anello in piu' attorno, 80 px fuori (la sfumatura e'
             // lunga; lo spostamento verso il basso lo fa lo shader)
             g.maglia.resize(GEL_C * GEL_R);
@@ -1925,7 +2185,7 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
                 o.raggio = raggioDi(g.hwnd);
                 elementi.push_back(o);
                 genio::Elemento e{img, v, v, 0, alfaFoto};
-                e.maglia = g.maglia.data(); e.colonne = GEL_C; e.righe = GEL_R; e.raggio = o.raggio;
+                e.maglia = g.maglia.data(); e.colonne = GEL_C; e.righe = GEL_R; e.raggio = o.raggio; e.bordo = true;
                 if (g.vuoto > 0) {
                     e.vuoto = morbido(g.vuoto);
                     if (img->tinta[0] >= 0) std::copy(img->tinta, img->tinta + 3, e.tinta);
@@ -2102,7 +2362,7 @@ static void passoApertureComposte(double t, std::vector<genio::Elemento>& elemen
             if ((!a.foto.tex || a.foto.w != w || a.foto.h != altezzaFoto) && !gGenio.creaImmagine(w, altezzaFoto, a.foto)) { ++it; continue; }
             int larghezza = 0, altezza = 0;
             if (!a.cattura->copia(gGenio.contesto(), a.foto.tex, 0, 0, sorgente, &larghezza, &altezza) || sorgente.right > larghezza || sorgente.bottom > altezza) { ++it; continue; }
-            gGenio.rifaiMips(a.foto);
+            gGenio.rifaiMips(a.foto); a.foto.versione++;
             a.cattura.reset();
             a.finestra = area;
             a.inizio = t;
@@ -2176,9 +2436,20 @@ static DWORD WINAPI nascondiNata(LPVOID p) {
     return 0;
 }
 
+// Finestre di cui si e' gia' vista la comparsa. Aprendo una cartella con "explorer.exe <cartella>" puo' arrivare prima
+// EVENT_OBJECT_SHOW e circa 350 ms dopo EVENT_OBJECT_CREATE (PC con due schede AMD, 8 volte su 8): resa trasparente alla
+// creazione, la finestra aspettava una comparsa gia' passata e restava invisibile per 6-7 s
+static std::unordered_set<HWND> gComparse;
+static void segnaComparsa(HWND h) {
+    if (GetAncestor(h, GA_ROOT) != h) return;
+    if (gComparse.size() > 512) std::erase_if(gComparse, [](HWND x) { return !IsWindow(x); });
+    gComparse.insert(h);
+}
+
 static void suCreata(HWND h) {
     if (gPausa || !gGenioOk || !gMovimento || !impostazioni::valori().apertura || !finestraApp(h)) return;
     if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) return;   // scheda staccata trascinando (browser): niente animazione
+    if (gComparse.count(h) && IsWindowVisible(h)) { logf("finestra nata %p: gia' comparsa, si lascia com'e'", h); return; }
     if (aperturaComposta(h)) { preparaAperturaComposta(h); return; }
     // (layered di suo: alla creazione non si tocca, ci si pensa alla comparsa)
     if (gInAttesa.count(h) || GetPropW(h, PROP_NASCOSTA) || (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED)) return;
@@ -2536,6 +2807,8 @@ static BOOL CALLBACK monitorPerFoto(HMONITOR, HDC, LPRECT r, LPARAM l) { ((std::
 static void passo(double t);
 
 // (thread principale) la freccia trattenuta dal gancio: foto se le animazioni sono accese, poi la freccia a Windows
+static SRWLOCK gWinOrdine = SRWLOCK_INIT;   // (vedi winPerInvio)
+static bool winPerInvio();
 static void cambioDesktop(UINT vk) {
     for (auto& f : gFotoDesktop) f.foto.libera();
     gFotoDesktop.clear(); gDesktopT0 = -1;
@@ -2577,7 +2850,8 @@ static void cambioDesktop(UINT vk) {
     // primo piano e il desktop non cambierebbe, quindi i modificatori lasciati si rimandano intorno alla freccia (con la
     // maschera 0xE8 prima del rilascio di Win, che altrimenti aprirebbe lo Start)
     const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool win = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
+    AcquireSRWLockExclusive(&gWinOrdine);
+    const bool win = winPerInvio();
     INPUT in[8]{};
     UINT n = 0;
     auto tasto = [&](WORD v, DWORD fl) {
@@ -2590,7 +2864,8 @@ static void cambioDesktop(UINT vk) {
     tasto((WORD)vk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
     if (!ctrl) tasto(VK_LCONTROL, KEYEVENTF_KEYUP);
     if (!win) { tasto(0xE8, 0); tasto(0xE8, KEYEVENTF_KEYUP); tasto(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP); }
-    SendInput(n, in, sizeof(INPUT));
+    invio::manda(in, (int)n);
+    ReleaseSRWLockExclusive(&gWinOrdine);
     if (!gFotoDesktop.empty()) PostMessageW(gMessaggi, WM_NULL, 0, 0);
     logf("cambio di desktop (%s): %zu foto%s%s", vk == VK_RIGHT ? "destra" : "sinistra", gFotoDesktop.size(),
          ctrl ? "" : ", Ctrl rimandato", win ? "" : ", Win rimandato");
@@ -2626,19 +2901,194 @@ static bool firmeUguali(const std::vector<UINT>& a, const std::vector<UINT>& b) 
     return diversi * 50 <= a.size();   // al massimo il 2% (un cursore che lampeggia, un'animazione piccola)
 }
 
-// Ingrandimento/ripristino: la foto alla misura nuova si rifa' in sottofondo a 60, 130, 200, 300 e 420 ms dall'inizio
-// (vedi Anim::rilettura), finche' due riletture di fila non sono uguali: allora la pagina si e' assestata, le
-// riletture finiscono e la foto di prima sfuma. Una foto nuova diversa prende il posto di quella di prima, che sfuma
-// sopra di lei in 120 ms
+// Campioni lungo il bordo destro (posti pari) e quello basso (dispari) della finestra, dentro le barre di scorrimento e
+// sopra la barra di stato: di che colore finisce
+static std::vector<UINT> bordoDi(const std::vector<UINT>& px, const RECT& wr, const RECT& v) {
+    std::vector<UINT> b;
+    const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    const int x0 = std::max(0, (int)(v.left - wr.left)), y0 = std::max(0, (int)(v.top - wr.top));
+    const int vw = std::min((int)(v.right - v.left), ww - x0), vh = std::min((int)(v.bottom - v.top), wh - y0);
+    if (vw < 160 || vh < 160 || px.size() != (size_t)ww * wh) return b;
+    for (int k = 0; k < 32; k++) {
+        b.push_back(px[(size_t)(y0 + 60 + (vh - 100) * k / 32) * ww + x0 + vw - 40] & 0xFFFFFF);
+        b.push_back(px[(size_t)(y0 + vh - 64) * ww + x0 + 20 + (vw - 60) * k / 32] & 0xFFFFFF);
+    }
+    return b;
+}
+static bool vicini(UINT p, UINT q) {
+    for (int k = 0; k < 24; k += 8) if (std::abs((int)((p >> k) & 255) - (int)((q >> k) & 255)) > 8) return false;
+    return true;
+}
+// Griglia di campioni sul contenuto della finestra, sotto la barra del titolo
+static const int DENTRO = 20;
+static POINT puntoDentro(int i, int j, int w, int h) { return {20 + (w - 80) * i / DENTRO, 60 + (h - 100) * j / DENTRO}; }
+static std::vector<UINT> dentroDi(const std::vector<UINT>& px, const RECT& wr, const RECT& v) {
+    std::vector<UINT> b;
+    const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    const int x0 = std::max(0, (int)(v.left - wr.left)), y0 = std::max(0, (int)(v.top - wr.top));
+    const int vw = std::min((int)(v.right - v.left), ww - x0), vh = std::min((int)(v.bottom - v.top), wh - y0);
+    if (vw < 160 || vh < 160 || px.size() != (size_t)ww * wh) return b;
+    for (int j = 0; j < DENTRO; j++) for (int i = 0; i < DENTRO; i++) {
+        const POINT q = puntoDentro(i, j, vw, vh);
+        b.push_back(px[(size_t)(y0 + q.y) * ww + x0 + q.x] & 0xFFFFFF);
+    }
+    return b;
+}
+// Il contenuto di prima e' ancora li', non reimpaginato? (spostato al massimo del bordo, che ingrandita la finestra non ha)
+static bool dentroUguale(const Anim& a, const std::vector<UINT>& px, int ww, int wh, int x0, int y0) {
+    if (a.dentroPrima.size() != (size_t)DENTRO * DENTRO) return false;
+    const int dw = a.da.right - a.da.left, dh = a.da.bottom - a.da.top, LIM = DENTRO * DENTRO / 25;
+    for (int dy = -16; dy <= 16; dy++) for (int dx = -12; dx <= 12; dx++) {
+        int diversi = 0;
+        for (int k = 0; k < DENTRO * DENTRO && diversi <= LIM; k++) {
+            const POINT q = puntoDentro(k % DENTRO, k / DENTRO, dw, dh);
+            const int x = x0 + q.x + dx, y = y0 + q.y + dy;
+            if (x < 0 || y < 0 || x >= ww || y >= wh || !vicini(px[(size_t)y * ww + x] & 0xFFFFFF, a.dentroPrima[k])) diversi++;
+        }
+        if (diversi <= LIM) return true;
+    }
+    return false;
+}
+
+// Foto presa prima che l'app disegnasse alla misura nuova: il contenuto e' ancora largo e alto com'era e la parte in piu'
+// e' vuota (visto con Edge su una Vega 11: pagina vecchia nell'angolo, il resto scuro). Vuota vuol dire poche tinte piatte,
+// non una sola: con una sola, sulla Vega 4 foto vecchie su 30 passavano per buone. Se la parte nuova e' vuota quasi
+// tutta ma il contenuto di prima e' identico, e' vecchia lo stesso. Se pero' la finestra finiva gia' in quei colori (un
+// foglio bianco) la foto puo' essere buona: Incerta, cioe' si ricontrolla invece di rifarla
+enum class Fascia { Piena, Incerta, Vecchia };
+static Fascia fasciaNuova(const Anim& a, const std::vector<UINT>& px) {
+    const RECT &wr = a.wrRilettura, &v = a.a;
+    const int ww = wr.right - wr.left, wh = wr.bottom - wr.top;
+    const int x0 = std::max(0, (int)(v.left - wr.left)), y0 = std::max(0, (int)(v.top - wr.top));
+    const int vw = std::min((int)(v.right - v.left), ww - x0), vh = std::min((int)(v.bottom - v.top), wh - y0);
+    const int dw = a.da.right - a.da.left, dh = a.da.bottom - a.da.top;
+    if (px.size() != (size_t)ww * wh) return Fascia::Piena;
+    const bool destra = vw > dw + dw / 8 && vw > dw + 120, basso = vh > dh + dh / 8 && vh > dh + 120;
+    if (!destra && !basso) return Fascia::Piena;
+    // (dai margini: ombra del bordo e barre di scorrimento gia' alla misura nuova non contano. 24 pixel dal contenuto di
+    // prima: ingrandita, la pagina puo' stare spostata del bordo che la finestra non ha piu')
+    std::vector<UINT> c;
+    for (int j = 0; j < 24; j++) for (int i = 0; i < 24; i++) {
+        if (destra) c.push_back(px[(size_t)(y0 + 60 + (vh - 100) * j / 24) * ww + x0 + dw + 24 + (vw - dw - 72) * i / 24] & 0xFFFFFF);
+        if (basso) c.push_back(px[(size_t)(y0 + dh + 24 + (vh - dh - 64) * j / 24) * ww + x0 + 12 + (vw - 60) * i / 24] & 0xFFFFFF);
+    }
+    // le tre tinte piu' estese: prima la piu' comune (di solito quella del campione in mezzo), poi sul resto
+    size_t uguali[2] = {0, 0}, coperti = 0;
+    UINT tinte[3] = {}; size_t parti[3] = {};
+    std::vector<UINT> resto = c;
+    for (int k = 0; k < 3 && !resto.empty(); k++) {
+        for (size_t i = 0; i < resto.size(); i += std::max<size_t>(1, resto.size() / 32)) {
+            const size_t n = (size_t)std::count_if(resto.begin(), resto.end(), [&](UINT p) { return vicini(p, resto[i]); });
+            if (n > parti[k]) { parti[k] = n; tinte[k] = resto[i]; }
+        }
+        coperti += parti[k];
+        resto.erase(std::remove_if(resto.begin(), resto.end(), [&](UINT p) { return vicini(p, tinte[k]); }), resto.end());
+        // ogni lato cresciuto si confronta con il suo: un'app puo' finire in basso in quel colore e a destra no
+        if (parti[k] * 20 >= c.size()) for (size_t i = 0; i < a.bordoPrima.size(); i++) uguali[i & 1] += vicini(a.bordoPrima[i], tinte[k]);
+    }
+    const bool vuota = coperti * 100 >= c.size() * 96, quasi = coperti * 100 >= c.size() * 80;
+    const bool uguale = quasi && dentroUguale(a, px, ww, wh, x0, y0);
+    const size_t soglia = a.bordoPrima.size() / 6;   // (un terzo di un lato)
+    const bool diversa = (destra && uguali[0] < soglia) || (basso && uguali[1] < soglia);
+    // Tutto di un colore solo, prima e adesso: vecchia o nuova, la foto e' la stessa, e ricontrollarla costa due o tre
+    // fotogrammi su una scheda lenta (Vega 11: 102 -> 78 al secondo). Il bordo da solo non basta: una pagina bianca con del
+    // testo finisce anche lei in bianco, ma reimpaginata e' un'altra
+    const bool piatta = uguale && !diversa && parti[0] * 100 >= c.size() * 98 &&
+                        (size_t)std::count_if(a.dentroPrima.begin(), a.dentroPrima.end(), [&](UINT q) { return vicini(q, tinte[0]); }) * 100 >= a.dentroPrima.size() * 99;
+    const Fascia f = !a.bordoPrima.empty() && diversa && (vuota || uguale) ? Fascia::Vecchia : uguale && !piatta ? Fascia::Incerta : Fascia::Piena;
+    logf("ingrandimento: parte nuova%s%s, tinte %06x %.0f%% %06x %.0f%% %06x %.0f%%, bordo di prima uguale %d e %d su %d, contenuto di prima %s: %s", destra ? " a destra" : "", basso ? " in basso" : "",
+         tinte[0], 100.0 * parti[0] / c.size(), tinte[1], 100.0 * parti[1] / c.size(), tinte[2], 100.0 * parti[2] / c.size(),
+         (int)uguali[0], (int)uguali[1], (int)a.bordoPrima.size() / 2, piatta ? "tutto di un colore" : uguale ? "identico" : quasi ? "cambiato" : "non guardato", f == Fascia::Vecchia ? "vecchia" : f == Fascia::Incerta ? "incerta" : "piena");
+    return f;
+}
+
+// La prima foto alla misura nuova, in sottofondo. Prima il thread principale la aspettava con l'immagine ferma subito dopo
+// il clic: 100 ms sullo schermo di una Vega 11, 35 su una RX 7700 XT (l'app si ridisegna alla misura nuova). Ora
+// l'animazione parte subito con la foto di prima. false: non riuscita, o non arrivata entro 0,3 s
+static bool gProvaZoomSenzaFoto = false;   // --prova-zoom-senza-foto (solo con --log): vedi primaFotoZoom
+static bool primaFotoZoom(Anim& a, double t) {
+    // Prova: la finestra non si fotografa affatto alla misura nuova, si ingrandisce la foto di prima. Se i fotogrammi in
+    // ritardo restano, non vengono dalla foto ma dall'app che si ridisegna e da DWM
+    if (gProvaZoomSenzaFoto) { a.fotoZ = a.fotoPrima.condivisa(); a.tFotoZ = t; a.riletture = 99; return true; }
+    if (a.carico) {
+        if (!genio::Motore::caricoPronto(a.carico)) return t - a.tFase < 0.3;
+        const double ms = a.carico->ms;
+        const bool ok = gGenio.prendiCarico(a.carico, a.fotoZ);
+        a.carico = nullptr;
+        logf("ingrandimento: foto %s dopo %.1f ms (caricata in un altro thread in %.1f ms)", ok ? "pronta" : "non riuscita", (ora() - a.tFase) * 1000, ms);
+        if (ok) a.tFotoZ = t;
+        return ok;
+    }
+    if (a.rilettura) {
+        if (!stampa::pronta(a.rilettura)) return t - a.tFase < 0.3;
+        std::vector<UINT> px;
+        const bool presa = stampa::prendi(a.rilettura, px);
+        a.rilettura = nullptr;
+        const Fascia fascia = presa ? fasciaNuova(a, px) : Fascia::Piena;
+        if (fascia == Fascia::Vecchia && t - a.tFase < 0.2) {
+            logf("ingrandimento: foto a %.1f ms con la pagina ancora alla misura di prima, si rifa'", (ora() - a.tFase) * 1000);
+            a.tRiprova = t + 0.025;
+            return true;
+        }
+        if (presa) {
+            std::vector<UINT> firma = firmaDi(px, a.wrRilettura, a.a);
+            a.carico = gGenio.avviaCarico(a.a, a.wrRilettura, px);
+            if (a.carico) { a.firmaZ = std::move(firma); a.incerta = fascia != Fascia::Piena; return true; }
+        }
+        const double t1 = ora();
+        const bool ok = presa && gGenio.carica(a.hwnd, a.a, a.wrRilettura, px.data(), a.fotoZ);
+        logf("ingrandimento: foto %s dopo %.1f ms (caricata in %.1f ms)", ok ? "fatta" : "non riuscita", (t1 - a.tFase) * 1000, (ora() - t1) * 1000);
+        // (tPasso: il fotogramma allungato dal caricamento e' colpa nostra, non conta fra i lenti. Contava, e su ogni
+        // scheda annullava le riletture: se la prima foto aveva la pagina vecchia, restava fino all'arrivo)
+        a.tPasso = 0;
+        a.incerta = fascia != Fascia::Piena;
+        if (ok) { a.tFotoZ = t; a.firmaZ = firmaDi(px, a.wrRilettura, a.a); }
+        return ok;
+    }
+    if (++a.fotogrammiGenio < 2 || t < a.tRiprova) return true;   // (un fotogramma perche' l'app riceva la misura nuova)
+    RECT wr;
+    if (!GetWindowRect(a.hwnd, &wr)) return false;
+    a.wrRilettura = wr;
+    a.rilettura = stampa::avvia(a.hwnd, wr.right - wr.left, wr.bottom - wr.top, THREAD_PRIORITY_ABOVE_NORMAL);
+    return a.rilettura || t - a.tFase < 0.3;
+}
+
+// una rilettura diversa prende il posto della foto nuova, che le sfuma sopra
+static void cambiaFotoZoom(Anim& a, const genio::Immagine& nuova, double t) {
+    a.fotoZVecchia.libera();   // (se ne stava ancora sfumando una: non serve piu')
+    a.fotoZVecchia = a.fotoZ; a.fotoZ = nuova;
+    a.tCambioZ = t; a.alfaVecchia = 1;
+    // deve finire prima dell'arrivo: a finestra ferma la pagina di prima si vedeva ancora per un attimo e
+    // spariva di colpo. A meno di 20 ms dall'arrivo si cambia subito, col movimento che copre
+    const double fine = a.zoomMolla ? durataZoomMolla(!a.zoomAllaPressione) : DURATA_INGRANDIMENTO;
+    a.sfumaVecchia = std::clamp(fine - (t - a.t0) - 0.02, 0.0, 0.12);
+    if (a.sfumaVecchia <= 0) { a.fotoZVecchia.libera(); a.alfaVecchia = 0; }
+}
+
+// Ingrandimento/ripristino: la foto alla misura nuova si rifa' in sottofondo 60 e 130 ms dopo la prima (vedi
+// Anim::rilettura); se e' cambiata prende il posto di quella di prima, che sfuma sopra di lei in 120 ms. Solo se lo schermo
+// tiene il passo: ogni rilettura fa ridisegnare l'app a tutto schermo, e su una scheda lenta toglie fotogrammi al volo
+// (Vega 11, parte finale: 78 -> 119 fotogrammi al secondo senza). Non si riconosce il modello della scheda: basta un
+// fotogramma in ritardo in questo volo. Ma una foto incerta (vedi fasciaNuova) si ricontrolla una volta comunque:
+// sulla Vega i ritardi ci sono in ogni volo, e una pagina vecchia non riconosciuta restava fino all'arrivo. Alla fine c'e' comunque la finestra vera, su cui la foto sfuma
 static void rileggiFotoZoom(Anim& a, double t) {
-    static const double QUANDO[] = {0.06, 0.13, 0.20, 0.30, 0.42};
-    static const int RILETTURE = 5;
+    static const double QUANDO[] = {0.06, 0.13};
+    static const int RILETTURE = 2;
     if (a.fotoZVecchia.srv) {
-        const double k = (t - a.tCambioZ) / 0.12;
+        const double k = a.sfumaVecchia > 0 ? (t - a.tCambioZ) / a.sfumaVecchia : 1.0;
         a.alfaVecchia = 1.0 - morbido(k);
         if (k >= 1.0) { a.fotoZVecchia.libera(); a.alfaVecchia = 0; }
     }
-    a.alfaPrima = a.assestata ? 1.0 - morbido((t - a.tAssestata) / 0.15) : 1.0;
+    if (a.carico) {
+        if (!genio::Motore::caricoPronto(a.carico)) return;
+        const double ms = a.carico->ms;
+        genio::Immagine nuova;
+        const bool ok = gGenio.prendiCarico(a.carico, nuova);
+        a.carico = nullptr;
+        if (ok) cambiaFotoZoom(a, nuova, t);
+        if (gLog) logf("ingrandimento: rilettura %d, foto nuova %s a %.0f ms (caricata in un altro thread in %.1f ms)", a.riletture, ok ? "pronta" : "non riuscita", (t - a.t0) * 1000, ms);
+        return;
+    }
     if (a.rilettura) {
         if (!stampa::pronta(a.rilettura)) return;
         std::vector<UINT> px;
@@ -2650,22 +3100,22 @@ static void rileggiFotoZoom(Anim& a, double t) {
         bool caricata = false;
         const double t1 = ora();
         if (ok && !uguale) {   // pagina cambiata: la foto nuova al posto di quella di prima
+            a.carico = gGenio.avviaCarico(a.a, a.wrRilettura, px);
+            if (a.carico) {
+                if (gLog) logf("ingrandimento: rilettura %d a %.0f ms: cambiata, si carica in un altro thread", a.riletture, (t - a.t0) * 1000);
+                return;
+            }
             genio::Immagine nuova;
             caricata = gGenio.carica(a.hwnd, a.a, a.wrRilettura, px.data(), nuova);
-            if (caricata) {
-                a.fotoZVecchia.libera();   // (se ne stava ancora sfumando una: non serve piu')
-                a.fotoZVecchia = a.fotoZ; a.fotoZ = nuova;
-                a.tCambioZ = t; a.alfaVecchia = 1;
-            }
+            a.tPasso = 0;
+            if (caricata) cambiaFotoZoom(a, nuova, t);
         }
-        if ((uguale || a.riletture >= RILETTURE) && !a.assestata) { a.assestata = true; a.tAssestata = t; }
         if (gLog) logf("ingrandimento: rilettura %d a %.0f ms: %s (%.1f ms)", a.riletture, (t - a.t0) * 1000,
-                       !ok ? "non riuscita" : uguale ? "uguale, pagina assestata" : caricata ? "cambiata, foto nuova" : "cambiata, non caricata",
-                       (ora() - t1) * 1000);
+                       !ok ? "non riuscita" : uguale ? "uguale" : caricata ? "cambiata, foto nuova" : "cambiata, non caricata", (ora() - t1) * 1000);
         return;
     }
-    if (a.assestata || a.riletture >= RILETTURE) { if (!a.assestata) { a.assestata = true; a.tAssestata = t; } return; }
-    if (t - a.t0 < QUANDO[a.riletture]) return;
+    const bool ricontrolla = a.incerta && a.riletture == 0;
+    if (a.riletture >= RILETTURE || (a.lenti && !ricontrolla) || t - a.tFotoZ < QUANDO[a.riletture]) return;
     RECT wr; if (!GetWindowRect(a.hwnd, &wr)) return;
     a.riletture++;
     a.wrRilettura = wr;
@@ -2801,9 +3251,22 @@ static bool copiaFotoDelGenio(viva::Cattura& cattura, HWND h, const RECT& visibi
     auto& destinazione = cambiaMisura ? nuova : foto;
     if (cambiaMisura && !gGenio.creaImmagine(w, hh, nuova)) return false;
     if (!cattura.copia(gGenio.contesto(), destinazione.tex, 0, 0, src, nullptr, nullptr, true)) { nuova.libera(); return false; }
-    gGenio.rifaiMips(destinazione);
+    gGenio.rifaiMips(destinazione); destinazione.versione++;
     if (cambiaMisura) { foto.libera(); foto = nuova; }
     return true;
+}
+
+// --prova-present 7: senza il vetro del dock per il tempo del volo
+static void provaVetroDock(bool nascondi) {
+    if (genio::provaPresent != 7 || !gDockOk || !gDock.finestraVetro()) return;
+    BOOL v = nascondi;
+    DwmSetWindowAttribute(gDock.finestraVetro(), DWMWA_CLOAK, &v, sizeof(v));
+}
+static void chiudiGenio() {
+    gGenio.mostra(false);
+    gGenio.ordina(nullptr);
+    if (gDockOk) { gDock.restaSotto(nullptr); gDock.finestraInVolo(false); }
+    provaVetroDock(false);
 }
 
 static void passo(double t) {
@@ -2814,6 +3277,7 @@ static void passo(double t) {
     // scende. Prima saliva solo se gia' voleva nascondersi quando il genio chiedeva l'icona: riducendo una finestra con
     // dietro una ingrandita, il dock decideva di nascondersi un attimo dopo e scendeva mentre la finestra ci entrava
     if (gDockOk && std::any_of(gAnim.begin(), gAnim.end(), [](const Anim& a) { return a.genio && a.tipo != Tipo::Pronta; })) gDock.tieniPerGenio();
+    HWND gelatinaOra = nullptr;   // la foto che la gelatina aspettava e' pronta (vedi fotoPerGelatina)
     for (auto it = gAnim.begin(); it != gAnim.end();) {
         Anim& a = *it;
         bool finita = !IsWindow(a.hwnd);
@@ -2855,7 +3319,13 @@ static void passo(double t) {
                 if (x >= 1.0) { a.fase = 1; a.tFase = t; }
             } else if (a.fase == 0) {
                 // Si parte dalla foto della riduzione e si aggiorna durante il volo quando DWM consegna una copia.
-                if (a.catturaGenio && copiaFotoDelGenio(*a.catturaGenio, a.hwnd, a.da, foto->second)) {
+                // Ogni immagine e' una copia a grandezza intera piu' tutte le mipmap: con una scheda in ritardo, e un'app che si
+                // muove, erano fotogrammi tolti al volo. Dal terzo ritardo se ne prende una ogni tanto
+                if (a.perZ <= 0) a.perZ = std::max(ritmo::periodo(MonitorFromRect(&a.a, MONITOR_DEFAULTTONEAREST)), ritmo::periodoDwm());
+                if (a.tPasso > 0 && a.perZ > 0 && t - a.tPasso > 1.8 * a.perZ) a.lenti++;
+                a.tPasso = t;
+                if (a.catturaGenio && (a.lenti < 3 || t - a.tFotoZ >= 0.05) && copiaFotoDelGenio(*a.catturaGenio, a.hwnd, a.da, foto->second)) {
+                    a.tFotoZ = t; a.riletture++;
                     if (!a.fotoGenioAggiornata) logf("ripristino genio %p: foto aggiornata da cattura diretta", a.hwnd);
                     a.fotoGenioAggiornata = true;
                 }
@@ -2865,7 +3335,10 @@ static void passo(double t) {
                 a.pGenio = p;
                 elementoRiduzione(a, &foto->second, p, 1.0 - morbido((p - 0.92) / 0.08), elementi);
                 if (gLog && ++a.fotogrammiGenio <= 6) logf("genio ripristino: fotogramma per t=%.3f p=%.3f", t, p);
-                if (x >= 1.0) { a.catturaGenio.reset(); a.fase = 1; a.tFase = t; }
+                if (x >= 1.0) {
+                    if (gLog) logf("ripristino genio %p: %d immagini dal vivo, fotogrammi in ritardo %d", a.hwnd, a.riletture, a.lenti);
+                    a.catturaGenio.reset(); a.fase = 1; a.tFase = t;
+                }
             } else if (a.fase == 1 || a.fase == 2) {
                 // la finestra vera, con la sua ombra, ricompare sotto la foto in 150 ms (ombra morbida, non uno scatto);
                 // solo quando e' opaca la foto sfuma (in 120 ms). Prima la foto cominciava a sfumare a meta' rampa: per
@@ -2929,7 +3402,7 @@ static void passo(double t) {
                     if (a.fase == 1 && t - std::max(a.tFase, a.tCoperta) > 0.3) annulla("nessun cambio dopo il rilascio");
                     else if (t - a.t0 > 5.0) annulla("pressione troppo lunga");
                 }
-            } else if (mossa) {
+            } else if (mossa && !fotoPerGelatina(&a)) {
                 annulla("cambiata prima della copertura"); finita = true;
             } else if (a.attesa == 0) {
                 if (stampa::pronta(a.rilettura)) {
@@ -2938,7 +3411,9 @@ static void passo(double t) {
                     a.rilettura = nullptr;
                     InfoFinestra* fi = presa ? traccia(a.hwnd) : nullptr;
                     if (fi && gGenio.carica(a.hwnd, a.da, a.wrRilettura, px.data(), a.fotoPrima)) {
+                        a.bordoPrima = bordoDi(px, a.wrRilettura, a.da); a.dentroPrima = dentroDi(px, a.wrRilettura, a.da);
                         a.attesa = 1;
+                        if (a.hwnd == gGelatinaRiprova && a.hwnd == gInSpostamento) gelatinaOra = a.hwnd;
                         if (gLog) logf("ingrandimento preparato %p: foto pronta in %.0f ms", a.hwnd, (ora() - a.t0) * 1000);
                     } else { annulla("foto non riuscita"); finita = true; }
                 } else if (t - a.t0 > 0.5) { annulla("foto troppo lenta (app che non risponde?)"); finita = true; }
@@ -2960,17 +3435,18 @@ static void passo(double t) {
                     } else { annulla("trasparenza rifiutata"); }
                 }
             }
+        } else if (a.zoom && a.fase == 0 && a.passiZ == 0 && !a.vetrina) {
+            // si parte subito: la foto nuova arriva durante il movimento (vedi primaFotoZoom)
+            elementiZoom(a, 0, 0, 1.0, elementi);
+            a.passiZ = 3; a.t0 = a.tFase = t; a.dtZ = 0;
         } else if (a.zoom && a.fase == 0 && a.passiZ == 0) {
-            // la finestrella ferma alla vecchia misura (angoli tondi di DWM, stabili) o la foto di prima coprono
-            // l'attesa della foto nuova
-            if (!a.vetrina) elementiZoom(a, 0, 0, 1.0, elementi);
+            // la finestrella ferma alla vecchia misura (angoli tondi di DWM, stabili) copre l'attesa della foto nuova
             if (++a.fotogrammiGenio >= 2) {
                 const double t1 = ora();
                 const bool ok = gGenio.cattura(a.hwnd, a.a, a.fotoZ);
                 logf("ingrandimento: foto %s in %.1f ms", ok ? "fatta" : "non riuscita", (ora() - t1) * 1000);
                 if (!ok) finita = true;   // senza foto: la finestra compare subito al nuovo posto
-                else if (!a.vetrina) { a.passiZ = 3; a.t0 = t; }   // nessuna finestrella da togliere: si parte
-                else a.passiZ = 1;
+                else { a.passiZ = 1; a.tFotoZ = t; }
             }
         } else if (a.zoom && a.fase == 0 && a.passiZ < 3) {
             // la foto ferma alla vecchia misura, sotto la finestrella, per un paio di fotogrammi: poi la finestrella
@@ -2983,10 +3459,30 @@ static void passo(double t) {
                 a.t0 = t;
                 a.passiZ = 4;
             }
-            rileggiFotoZoom(a, t);
+            if (a.tPasso > 0 && a.perZ > 0 && t - a.tPasso > 2.2 * a.perZ) { a.lenti++; logf("ingrandimento: fotogramma in ritardo a %.0f ms (%.1f ms)", (t - a.t0) * 1000, (t - a.tPasso) * 1000); }
+            a.tPasso = t;
+            if (a.fotoZ.srv) rileggiFotoZoom(a, t);
+            else if (a.tFotoZ == -1 && !primaFotoZoom(a, t)) a.tFotoZ = -2;   // (non arriva piu': non si richiede)
             // tutta la foto con la stessa curva (vedi curvaIngrandimento)
-            const double dt = std::max(0.0, t - a.t0);
-            const PassoZoom passo = a.zoomMolla ? passoZoomMolla(dt, !a.zoomAllaPressione) : PassoZoom{curvaIngrandimento(dt), 0.0};
+            double dt = std::max(0.0, t - a.t0);
+            const auto passoA = [&a](double x) { return a.zoomMolla ? passoZoomMolla(x, !a.zoomAllaPressione) : PassoZoom{curvaIngrandimento(x), 0.0}; };
+            PassoZoom passo = passoA(dt);
+            if (!a.fotoZ.srv) {
+                // Senza la foto nuova si va avanti finche' quella di prima copre il rettangolo (la contrazione, 110 ms; tutto il
+                // ritorno a una misura piu' piccola): oltre si vedrebbe un vuoto, e la curva aspetta li'
+                const double dw = a.da.right - a.da.left, dh = a.da.bottom - a.da.top;
+                const double w = (dw + (a.a.right - a.a.left - dw) * passo.viaggio) * (1.0 - passo.contrazione);
+                const double h = (dh + (a.a.bottom - a.a.top - dh) * passo.viaggio) * (1.0 - passo.contrazione);
+                if (w > dw + 1 || h > dh + 1) {
+                    if (a.tFotoZ == -2) finita = true;   // senza foto: la finestra compare subito al nuovo posto
+                    dt = a.dtZ; a.t0 = t - dt; passo = passoA(dt);
+                }
+            }
+            a.dtZ = dt;
+            // La foto di prima sfuma durante la crescita e all'arrivo non c'e' piu'. Prima restava finche' la pagina non era
+            // assestata, e per un attimo a finestra ferma si vedevano le due pagine una sull'altra (Edge, 8-10 volte su 10)
+            if (a.fotoZ.srv && a.tSfuma < 0 && (!a.zoomMolla || a.zoomAllaPressione || dt >= PREPARAZIONE_ZOOM)) a.tSfuma = t;
+            if (a.tSfuma >= 0) a.alfaPrima = 1.0 - morbido((t - a.tSfuma) / (a.zoomMolla ? 0.09 : 0.15));
             const double p = passo.viaggio;
             a.attuale = interpola(a.da, a.a, p);
             const LONG dx = std::lround((a.attuale.right - a.attuale.left) * passo.contrazione * 0.5);
@@ -2999,12 +3495,16 @@ static void passo(double t) {
                 rendiVisibileFinestra(a.hwnd);
                 a.fase = 2; a.tFase = t;
                 // (da qui sotto c'e' la finestra vera: niente piu' riletture)
-                if (a.rilettura) { stampa::abbandona(a.rilettura); a.rilettura = nullptr; }
-                a.fotoZVecchia.libera(); a.alfaVecchia = 0; a.alfaPrima = 0;
-                logf("ingrandimento fermo dopo %.0f ms", dt * 1000);
+                lasciaFotoInCorso(a);
+                a.fotoZVecchia.libera(); a.alfaVecchia = 0;
+                a.alfaFine = a.alfaPrima;   // (la foto di prima, se c'e' ancora, sfuma con l'altra: prima spariva di colpo)
+                logf("ingrandimento fermo dopo %.0f ms (fotogrammi in ritardo: %d, riletture %d)", dt * 1000, a.lenti, a.riletture);
             }
         } else if (a.zoom && a.fase == 2) {
-            const double k = morbido((t - a.tFase) / (DISSOLVENZA_MINI * 2));
+            // la foto resta piena ancora un attimo: la finestra era ad alfa 0 e DWM puo' mostrarla per un paio di
+            // fotogrammi con il contenuto di prima
+            const double k = morbido(std::max(0.0, t - a.tFase - 0.025) / (DISSOLVENZA_MINI * 2));
+            a.alfaPrima = a.alfaFine * (1.0 - k);
             elementiZoom(a, 1.0, 1.0, 1.0 - k, elementi);   // (arrivata: sfuma ferma sopra la finestra vera)
             if (k >= 1.0) {
                 a.fase = 3; a.tFase = t;
@@ -3056,6 +3556,12 @@ static void passo(double t) {
             it = gAnim.erase(it);
         } else ++it;
     }
+    if (gDockOk) gDock.finestraInVolo(std::any_of(gAnim.begin(), gAnim.end(), [](const Anim& a) {
+        return a.zoom && !a.zoomAtteso && a.fase == 0 && MonitorFromRect(&a.a, MONITOR_DEFAULTTONEAREST) == gDock.monitorAttuale(); }));
+    // (dopo il giro: la gelatina aspettava questa foto. Prima di passoGelatine, cosi' e' a schermo da questo fotogramma)
+    if (gelatinaOra && !gelatinaDi(gelatinaOra)) suInizioSpostamento(gelatinaOra);
+    // (sicurezza: lo scudo non resta mai senza la sua animazione, o prenderebbe i clic per niente)
+    if (gScudoDi && (!animDi(gScudoDi) || IsIconic(gScudoDi))) { const HWND h = gScudoDi; lasciaVolo(h); togliScudo(h); }
     passoGelatine(t, elementi);
     passoAperture(t);
     passoApertureComposte(t, elementi);
@@ -3067,16 +3573,24 @@ static void passo(double t) {
     if (gGenioOk) {
         if (!elementi.empty() || serveGenio) {
             const double t1 = ora();
-            if (!gGenio.visibile) gGenio.sotto = gDockOk ? gDock.finestraPiuBassa() : nullptr;
+            // Verso e dal dock si vola sopra di lui, tranne dove c'e' il suo vetro (vedi genio::Motore::sopraDi); tutto il
+            // resto (ingrandimenti, cambio di desktop, che copre lo schermo intero) resta sotto
+            HWND sopra = nullptr;
+            if (gDockOk && genio::provaPresent != 6 && genio::provaPresent != 7 && !cambioDesktopAttivo() &&
+                std::any_of(gAnim.begin(), gAnim.end(), [](const Anim& a) { return a.genio; }) &&
+                gDock.vetroDaScansare(gGenio.ritaglio, gGenio.raggioRitaglio)) sopra = gDock.finestraIcone();
+            if (!gGenio.visibile) { gGenio.sotto = gDockOk ? gDock.finestraPiuBassa() : nullptr; provaVetroDock(true); }
+            gGenio.ordina(sopra);
+            if (gDockOk) gDock.restaSotto(sopra ? gGenio.finestraPer(gGenio.ritaglio) : nullptr);
             gGenio.mostra(true); gGenio.disegna(elementi);
             // (oltre un fotogramma a 60 Hz: il disegno comprende l'attesa del vblank, e a 12 ms ogni fotogramma normale
             // di un portatile a 60 Hz finiva nel registro, 179 righe su 4000)
-            if (gLog && ora() - t1 > 0.020) logf("disegno lento: %.1f ms", (ora() - t1) * 1000);
+            if (gLog && ora() - t1 > 0.020) logf("disegno lento: %.1f ms (%.1f nel Present)", (ora() - t1) * 1000, gGenio.tempoPresent() * 1000);
         }
         // finite le animazioni l'overlay va sempre svuotato e nascosto, anche se in questo passo ha appena disegnato
         // (anche le coperture delle finestre nuove ancora da rendere trasparenti tengono l'overlay: prima venivano
         // svuotate nello stesso fotogramma in cui erano disegnate, R20261121-001054-S16)
-        if (gGenio.visibile && ((gAnim.empty() && gGelatine.empty() && !chiusureAttive() && !copertureAttive() && !apertureComposteAttive() && !cambioDesktopAttivo()) || (elementi.empty() && !serveGenio))) { gGenio.svuota(); gGenio.mostra(false); }
+        if (gGenio.visibile && ((gAnim.empty() && gGelatine.empty() && !chiusureAttive() && !copertureAttive() && !apertureComposteAttive() && !cambioDesktopAttivo()) || (elementi.empty() && !serveGenio))) { gGenio.svuota(); chiudiGenio(); }
     }
 }
 
@@ -3088,6 +3602,9 @@ static void passo(double t) {
 static bool scopertaSulloSchermo(HWND h, const RECT& v) {
     auto no = [h](const char* perche) { logf("foto %p non dallo schermo: %s", h, perche); return false; };
     if (!IsWindowVisible(h) || IsIconic(h) || GetPropW(h, PROP_NASCOSTA)) return no("nascosta o trasparente");
+    // esclusa dalla cattura (password manager, app con "sicurezza schermo"): dallo schermo si prenderebbe quello che c'e'
+    // dietro, e il genio animerebbe il desktop al suo posto (la gelatina gia' la rispettava)
+    if (DWORD aff = WDA_NONE; GetWindowDisplayAffinity(h, &aff) && aff != WDA_NONE) return no("protetta dalla cattura");
     if (GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_LAYERED) {
         BYTE alfa = 255; DWORD fl = 0;
         if (!GetLayeredWindowAttributes(h, nullptr, &alfa, &fl) || ((fl & LWA_ALPHA) && alfa < 255)) return no("layered");
@@ -3116,6 +3633,15 @@ static bool scopertaSulloSchermo(HWND h, const RECT& v) {
         if (!IntersectRect(&x, &r, &v)) continue;
         wchar_t k[64] = L""; GetClassNameW(w, k, 64);
         if (!wcscmp(k, L"FluidWin.Capsula") || !wcscmp(k, L"FluidWin.Angolo")) continue;
+        // sovrapposizioni che non coprono: del tutto trasparenti (alfa 0), e quelle di NVIDIA Overlay (CEF-OSC-WIDGET,
+        // layered + WS_EX_TRANSPARENT, grandi quanto lo schermo sopra tutto): ogni foto passava da PrintWindow, 20-40 ms
+        // per finestra sul thread principale, e Win+D scattava. Solo quella classe: le altre attraversabili (bordo di
+        // PowerToys o di Teams, l'overlay del genio di FluidWin) disegnano davvero e finirebbero nella foto
+        if (const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE); ex & WS_EX_LAYERED) {
+            BYTE a = 255; DWORD fl = 0;
+            if (GetLayeredWindowAttributes(w, nullptr, &a, &fl) && (fl & LWA_ALPHA) && a == 0) continue;
+            if ((ex & WS_EX_TRANSPARENT) && !wcscmp(k, L"CEF-OSC-WIDGET")) continue;
+        }
         if (gLog) { char b[120]; snprintf(b, 120, "coperta da %ls", k); return no(b); }
         return false;
     }
@@ -3303,7 +3829,7 @@ static bool tastiDaHitTest(HWND h, const RECT& v, double sc) {
 
 // coprire: subito (tasto) o solo alla seconda pressione (primo clic sulla barra)
 static bool preparaZoom(HWND h, const InfoFinestra& i, bool coprire, const char* perche) {
-    if (!zoomAnimato()) return false;
+    if (!zoomAnimato() || invio::bloccato()) return false;   // (senza invii il rilascio trattenuto non tornerebbe)
     // Un ingrandimento ancora in corso o una gelatina che si assesta (lasciata) non fanno piu' rinunciare: finiscono
     // adesso (la finestra torna opaca alla sua misura vera) e si prepara da li'. Prima si rinunciava e l'ingrandimento
     // partiva senza animazione (registro: 3 casi su 4 erano questi). Solo con 'coprire': la foto del primo clic sulla
@@ -3343,6 +3869,7 @@ static bool preparaZoom(HWND h, const InfoFinestra& i, bool coprire, const char*
             n.t0 = n.tFase = n.tCoperta = ora(); n.tLimite = n.t0 + GetDoubleClickTime() / 1000.0;
             n.sorgente = sorgenteDa(i); n.wrRilettura = wr;
             n.fotoPrima = eredita;
+            n.passati = passatiFinora();
             n.attesa = 3;   // gia' coperta
             alfaFinestra(h, ALFA_INVISIBILE);
             gAnim.push_back(n);
@@ -3367,6 +3894,7 @@ static bool preparaZoom(HWND h, const InfoFinestra& i, bool coprire, const char*
     n.da = n.attuale = n.a = i.visibile; n.fin = wr; n.zoomAllaPressione = IsZoomed(h) != FALSE;
     n.t0 = n.tFase = ora(); n.tLimite = n.t0 + GetDoubleClickTime() / 1000.0;
     n.sorgente = sorgenteDa(i);
+    n.passati = passatiFinora();
     n.wrRilettura = wr;
     n.rilettura = stampa::avvia(h, wr.right - wr.left, wr.bottom - wr.top, THREAD_PRIORITY_ABOVE_NORMAL);
     if (!n.rilettura) { logf("ingrandimento non preparato %p (%s): foto non avviata (%s)", h, perche, IsHungAppWindow(h) ? "app che non risponde" : "un'altra foto della finestra in corso"); return false; }
@@ -3382,7 +3910,9 @@ static void aggiornaFgZoom() {
     HWND f = GetForegroundWindow();
     // Alt+F4 lo lascia a Windows sulle finestre che FluidWin non raggiunge (elevate: il SC_CLOSE postato non arriva, e
     // il tasto vero era gia' stato inghiottito, R20261121-001054-S12). Il gancio legge solo questo valore
-    { const HWND r = f ? GetAncestor(f, GA_ROOT) : nullptr; gFgNonRaggiungibile = (r && !livelloRaggiungibile(r)) ? r : nullptr; }
+    const HWND r = f ? GetAncestor(f, GA_ROOT) : nullptr;
+    const bool raggiungibile = r && livelloRaggiungibile(r);   // (una volta sola: apre il processo dell'app)
+    gFgNonRaggiungibile = (r && !raggiungibile) ? r : nullptr;
     int st = 0;
     if (f && zoomAnimato() && finestraApp(f) && !IsIconic(f) && IsWindowVisible(f)) {
         if (IsZoomed(f)) st = 2;
@@ -3393,10 +3923,10 @@ static void aggiornaFgZoom() {
                 wr.right - wr.left == wp.rcNormalPosition.right - wp.rcNormalPosition.left &&
                 wr.bottom - wr.top == wp.rcNormalPosition.bottom - wp.rcNormalPosition.top) st = 1;
         }
-        if (st && !livelloRaggiungibile(f)) st = 0;   // (WM_SYSCOMMAND verso una finestra elevata non arriva)
+        if (st && !raggiungibile) st = 0;   // (WM_SYSCOMMAND verso una finestra elevata non arriva)
     }
     gFgStato = st; gFgZoom = st ? f : nullptr;
-    gFgAff = (gAffAttivo && f && finestraApp(f) && !IsIconic(f) && IsWindowVisible(f) && (GetWindowLongPtrW(f, GWL_STYLE) & WS_THICKFRAME) && livelloRaggiungibile(f)) ? f : nullptr;
+    gFgAff = (gAffAttivo && f && finestraApp(f) && !IsIconic(f) && IsWindowVisible(f) && (GetWindowLongPtrW(f, GWL_STYLE) & WS_THICKFRAME) && raggiungibile) ? f : nullptr;
     if (gDoppioH && f != gDoppioH) { if (Anim* v = animDi(gDoppioH); v && v->zoomAtteso && !v->coprire) annullaAnimDi(gDoppioH); gDoppioH = nullptr; disarmaDoppioClic(); }
 }
 
@@ -3431,9 +3961,11 @@ static void preparaRiduzioneAllaPressione(HWND h, InfoFinestra& i) {
 }
 
 static void suSinistro(WPARAM w, POINT pt) {
+    if (w & 16) { logf("clic trattenuti: un invio a Windows non torna, non si trattiene piu' niente finche' non si sblocca"); return; }
     if (w & 4) { logf("clic trattenuti rimandati dal gancio (scaduti)"); return; }
     if (w & 8) { logf("clic trattenuti: SendInput ne ha messi solo %d", (int)(LPARAM)pt.x); return; }
     const bool giu = (w & 1) != 0, trattenuto = (w & 2) != 0;
+    if (trattenuto) logf("clic trattenuti: %s in %ld,%ld%s", giu ? "pressione" : "rilascio", pt.x, pt.y, (w & 64) ? " (il cursore era rimasto indietro)" : "");
     if (!giu) {
         // rilascio: da qui la preparazione aspetta il cambio di misura per poco (vedi il passo)
         if (Anim* a = gUltimaPressione ? animDi(gUltimaPressione) : nullptr; a && a->zoomAtteso && a->coprire && a->fase == 0) { a->fase = 1; a->tFase = ora(); }
@@ -3442,6 +3974,9 @@ static void suSinistro(WPARAM w, POINT pt) {
         if (Anim* a = gUltimaPressione ? animDi(gUltimaPressione) : nullptr; a && a->tipo == Tipo::Pronta && a->fase == 0) { a->fase = 1; a->tFase = ora(); }
         return;
     }
+    // Una pressione dietro a un rilascio trattenuto: aspetta con lui, non lo fa ripartire. Prima il via libera arrivava
+    // subito, la finestra cambiava misura scoperta (niente animazione) e il rilascio di questa pressione restava indietro
+    if (trattenuto && !(w & 32)) return;
     if (trattenuto) {
         // seconda pressione sulla barra, trattenuta dal gancio: ora si copre, poi riparte
         Anim* a = gDoppioH ? animDi(gDoppioH) : nullptr;
@@ -3587,6 +4122,7 @@ static bool riduciDalDock(HWND h) {
 
 static void suFineCattura(HWND figlia) {
     HWND h = GetAncestor(figlia, GA_ROOT);
+    if (const Gelatina* g = gelatinaDi(h); g && g->nascosta && g->fase == 0) alfaFinestra(h, ALFA_INVISIBILE);   // (senza cattura l'hit test torna a contare)
     Anim* a = animDi(h);
     if (a && a->tipo == Tipo::Pronta && a->fase == 0) {
         a->fase = 1; a->tFase = ora();
@@ -3613,6 +4149,7 @@ static void suRiduci(HWND h) {
     if (a && a->zoomAtteso && a->attesa == 3 && a->fotoPrima.srv && !a->chiudi) {
         liberaFotoClic();
         gFotoClic.foto = a->fotoPrima; a->fotoPrima = {};
+        gGenio.dalleMip(gFotoClic.foto);
         gFotoClic.h = h; gFotoClic.vis = a->da; gFotoClic.t = ora();
         liberaTrattenuti(*a);
         if (gDoppioH == h) { gDoppioH = nullptr; disarmaDoppioClic(); }
@@ -3664,10 +4201,12 @@ static void suRipristina(HWND h) {
     if (const Anim* a = animDi(h); a && a->tipo == Tipo::Riduci && a->genio) pDa = a->pGenio;
     annullaAnimDi(h);
     if (!nostra) { logf("ripristino nativo %p", h); liberaFoto(h); return; }   // ridotta con l'animazione nativa
-    // raffica di ripristini (per esempio Win+D premuto di nuovo): dalla terza in poi niente animazione
+    // raffica di ripristini (tutte insieme, come quando Win+D era di Windows): dalla terza in poi niente animazione.
+    // Quelle della cascata del dock arrivano una ogni 45 ms e hanno tutte il genio: prima dalla terza tornavano di colpo
     static double ultimoRipristino = 0; static int raffica = 0;
     const double adesso = ora();
     raffica = adesso - ultimoRipristino < 0.25 ? raffica + 1 : 0; ultimoRipristino = adesso;
+    if (gDockOk && gDock.rimessaDalDesktop(h)) raffica = 0;
     InfoFinestra* i = traccia(h);
     if (gPausa || !gMovimento || !i || raffica >= 2 || schermoInteroAttivo() || !leggiRettangoli(h, *i)) {
         logf("ripristino senza animazione %p (pausa=%d info=%d raffica=%d)", h, (int)gPausa, (int)(i != nullptr), raffica);
@@ -3686,12 +4225,15 @@ static void suRipristina(HWND h) {
         n.da = i->visibile; n.a = ic; n.pGenio = pDa;
         n.t0 = n.tFase = tempoProssimoFotogramma() - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
         // (la foto si aggiorna in volo dalla cattura solo con "Finestre dal vivo": ogni cattura costa memoria, B2)
-        if (impostazioni::valori().diretta) {
+        // Al massimo 3 catture insieme: la cascata di Win+D rimette tutte le finestre col genio (una ogni 45 ms), e con
+        // 15-20 finestre ne partivano una decina, troppe per una scheda piccola; le altre volano con la foto ferma
+        const auto inCattura = std::count_if(gAnim.begin(), gAnim.end(), [](const Anim& x) { return x.catturaGenio != nullptr; });
+        if (impostazioni::valori().diretta && inCattura < 3) {
             n.catturaGenio = std::make_shared<viva::Cattura>();
             viva::avviaInSottofondo(n.catturaGenio, gGenio.dispositivo(), h);
         }
         gAnim.push_back(n);
-        alfaFinestra(h, ALFA_INVISIBILE);   // (ridotta era ad alfa 0: ora e' al suo posto, deve ricevere i clic)
+        invisibileInVolo(h);   // (al suo posto: i clic li riceve lei, vedi lo scudo)
         logf("ripristino genio %p da p=%.2f", h, pDa);
         return;
     }
@@ -3765,7 +4307,10 @@ static void elementiZoom(Anim& a, double pv, double pl, double alfa, std::vector
         const double sx = c == 0 ? -1 : (c == OC - 1 ? 1 : 0), sy = r == 0 ? -1 : (r == OR - 1 ? 1 : 0);
         a.ombraZ[r * OC + c] = {(float)(b.x + sx * M), (float)(b.y + sy * M), (float)(b.u + sx * M / larg), (float)(b.v + sy * M / alt)};
     }
-    genio::Elemento o{&base, a.a, a.a, 0, alfa};
+    // (arrivata, la foto sfuma sulla finestra vera che ha gia' la sua ombra: la nostra se ne va prima, o traspare dalla foto
+    // e scurisce tutta la pagina per qualche fotogramma)
+    const size_t primo = el.size();
+    genio::Elemento o{&base, a.a, a.a, 0, std::max(0.0, 1.0 - 4.0 * (1.0 - alfa))};
     o.maglia = a.ombraZ.data(); o.colonne = OC; o.righe = OR; o.ombra = true; o.raggio = R;
     o.ombraW = larg; o.ombraH = alt;
     el.push_back(o);
@@ -3776,6 +4321,20 @@ static void elementiZoom(Anim& a, double pv, double pl, double alfa, std::vector
     // lo stato di prima sopra, che sfuma nel nuovo (niente impaginazione "sfasata"); resta finche' la pagina nuova
     // non si e' assestata (vedi rileggiFotoZoom)
     if (a.fotoPrima.srv && a.alfaPrima > 0) elementoFoto(a.fotoPrima, dw, dh, alfa * a.alfaPrima, false, a.magliaPrima);
+    // Da ingrandita o verso ingrandita sullo stesso schermo: il volo resta li'. L'ombra (80 px) finiva sullo schermo accanto,
+    // e con due schede ogni fotogramma aspettava anche l'altra: 55 invece di 165 al secondo (voce 293). Se la finestra
+    // normale sta cosi' vicina al bordo che la sua ombra si vede anche di la', si disegna di la' come prima
+    if (gGenio.piuSchede()) {
+        const HMONITOR m = MonitorFromRect(&a.a, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        const auto dentro = [&](RECT r) {
+            if (r.left <= mi.rcMonitor.left + 2 && r.right >= mi.rcMonitor.right - 2) return true;   // (ingrandita)
+            InflateRect(&r, (int)std::ceil(M), (int)std::ceil(M));
+            return gGenio.suUnaScheda(r);
+        };
+        if (m == MonitorFromRect(&a.da, MONITOR_DEFAULTTONEAREST) && GetMonitorInfoW(m, &mi) && dentro(a.da) && dentro(a.a))
+            for (size_t i = primo; i < el.size(); i++) el[i].solo = mi.rcMonitor;
+    }
 }
 
 // Ingrandita o ripristinata (le animazioni native sono spente: e' gia' al nuovo posto). Si anima solo se era
@@ -3789,7 +4348,8 @@ static void avviaZoom(HWND h, InfoFinestra& i) {
             annullaAnimDi(h);
             return;
         }
-        alfaFinestra(h, ALFA_INVISIBILE);
+        invisibileInVolo(h, p->passati);
+        p->perZ = ritmo::periodo(MonitorFromRect(&i.visibile, MONITOR_DEFAULTTONEAREST));
         p->zoomAtteso = false; p->fase = 0; p->passiZ = 0; p->fotogrammiGenio = 0;
         p->a = i.visibile;   // (p->da e' il rettangolo alla pressione)
         p->zoomMolla = p->zoomAllaPressione != i.zoom;
@@ -3806,14 +4366,36 @@ static void avviaZoom(HWND h, InfoFinestra& i) {
 
 static void gestisciEvento(DWORD ev, HWND h);
 
+static double gEvSomma = 0, gEvMax = 0; static int gEvN = 0, gEvPos = 0, gEvGiro = 0;   // (solo con --log: riga "ciclo:")
+// Finestra trascinata con la gelatina: Windows manda un evento per ogni spostamento (600 al secondo con un mouse da 1000
+// movimenti) e li consegna tutti dentro una sola PeekMessage, senza guardare il limite di 3 ms del ciclo principale.
+// Gestirli uno per uno prendeva al thread principale 160 ms ogni secondo con quel mouse e 350 a 2000 movimenti (RTX 5080),
+// con raffiche fino a 60 eventi e 45 ms all'inizio. La gelatina legge da se' dove sta la finestra a ogni fotogramma:
+// basta gestirne uno per fotogramma, l'ultimo (gestisciMossa, da unFotogramma)
+static HWND gMossa = nullptr;
+static void gestisciMossa() {
+    if (!gMossa) return;
+    const HWND h = gMossa; gMossa = nullptr;
+    const double t = ora();
+    if (IsWindow(h)) gestisciEvento(EVENT_OBJECT_LOCATIONCHANGE, h);
+    if (gLog) { const double d = ora() - t; gEvSomma += d; gEvMax = std::max(gEvMax, d); }
+}
 static void CALLBACK suEvento(HWINEVENTHOOK, DWORD ev, HWND h, LONG obj, LONG figlio, DWORD, DWORD) {
     if (!h || obj != OBJID_WINDOW || figlio != CHILDID_SELF) return;
+    if (ev == EVENT_OBJECT_LOCATIONCHANGE && (h == gInSpostamento || h == gTrascinoApp) && gelatinaDi(h)) {
+        if (gMossa != h) gestisciMossa();
+        gMossa = h;
+        if (gLog) { gEvN++; gEvGiro++; gEvPos++; }
+        return;   // (con una gelatina il ciclo principale sta gia' disegnando: non va svegliato)
+    }
     const double t = ora();
+    if (gMossa == h) { if (ev == EVENT_OBJECT_DESTROY) gMossa = nullptr; else gestisciMossa(); }   // (gli eventi della stessa finestra restano in ordine)
     gestisciEvento(ev, h);
     // gli eventi vengono gestiti dentro GetMessage, che pero' non ritorna finche' non arriva un messaggio vero:
     // se e' partita un'animazione, svegliamo subito il ciclo principale (altrimenti aspetterebbe il timer)
     // (anche con l'overlay ancora a schermo: un'animazione annullata qui lo lascia da svuotare)
     if (!gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || (gGenioOk && gGenio.visibile)) PostMessageW(gMessaggi, WM_NULL, 0, 0);
+    if (gLog) { const double d = ora() - t; gEvN++; gEvGiro++; gEvPos += ev == EVENT_OBJECT_LOCATIONCHANGE; gEvSomma += d; gEvMax = std::max(gEvMax, d); }
     if (gLog && ora() - t > 0.010) logf("evento lento 0x%lx su %p: %.1f ms", ev, h, (ora() - t) * 1000);
 }
 
@@ -3822,7 +4404,13 @@ static void gestisciEvento(DWORD ev, HWND h) {
         case EVENT_SYSTEM_MOVESIZESTART:
             suInizioSpostamento(h); affiancaInizio(h); break;
         case EVENT_SYSTEM_MOVESIZEEND:
-            suFineSpostamento(h); affiancaFine(h); break;   // (dopo: gelatina lasciata, preparaZoom ne prende il posto)
+        {
+            // (lasciata in una casella: la finestra deve ancora andarci, il dock si ricontrolla quando arriva)
+            const bool casella = h == gAffH && gAffZona != affianca::NESSUNA;
+            suFineSpostamento(h); affiancaFine(h);   // (dopo: gelatina lasciata, preparaZoom ne prende il posto)
+            if (gDockOk && !casella) gDock.controllaFinestre();   // (fermo durante il trascinamento)
+            break;
+        }
         case EVENT_SYSTEM_CAPTURESTART:  suCattura(h); break;
         case EVENT_SYSTEM_CAPTUREEND:    suFineCattura(h); break;
         case EVENT_SYSTEM_MINIMIZESTART:
@@ -3833,6 +4421,7 @@ static void gestisciEvento(DWORD ev, HWND h) {
         case EVENT_OBJECT_SHOW: {
             // ricomparsa senza passare dal ripristino (per esempio un'app riaperta dall'area di notifica): mai trasparente
             if (gNascoste.count(h) && !animDi(h) && !aperturaDi(h) && !gelatinaDi(h) && !IsIconic(h) && !gInAttesa.count(h)) { logf("ricomparsa %p", h); rendiVisibileFinestra(h); }
+            segnaComparsa(h);
             suNuovaFinestra(h);   // finestra che si apre: esce dall'icona del dock o cresce dal centro
             // la barra di Windows prova a ricomparire (Explorer riavviato, pannelli di sistema): resta nascosta
             wchar_t c[32] = L""; GetClassNameW(h, c, 32);
@@ -3854,6 +4443,8 @@ static void gestisciEvento(DWORD ev, HWND h) {
             if (gDockOk && GetAncestor(h, GA_ROOT) == h) { gDock.segnaCambiamento(); gDock.controllaFinestre(); }
             break;
         case EVENT_OBJECT_HIDE:
+            gComparse.erase(h);
+            [[fallthrough]];
         case EVENT_OBJECT_CLOAKED:   // (le app di Windows chiuse spariscono cosi', prima di essere distrutte)
             if (GetAncestor(h, GA_ROOT) == h) avviaChiusura(h);
             break;
@@ -3865,7 +4456,8 @@ static void gestisciEvento(DWORD ev, HWND h) {
             break;
         case EVENT_OBJECT_DESTROY:
             avviaChiusura(h);
-            gApertureComposte.erase(h);
+            gApertureComposte.erase(h); gComparse.erase(h);
+            lasciaVolo(h); togliScudo(h);
             annullaAnimDi(h); gInfo.erase(h); gNascoste.erase(h); gDaAdottare.erase(h); liberaFoto(h); gUltimoPosto.erase(h); gNateVelate.erase(h);
             if (auto at = gInAttesa.find(h); at != gInAttesa.end()) { at->second.copertura.libera(); gInAttesa.erase(at); }
             if (h == gTrascinoApp) gTrascinoApp = nullptr;
@@ -3936,7 +4528,7 @@ static void gestisciEvento(DWORD ev, HWND h) {
             // (si guarda GetWindowRect: quello "visibile" di DWM salta di qualche pixel quando cambia lo stile layered)
             RECT wr; GetWindowRect(h, &wr);
             // ingrandimento preparato ma la finestra si e' mossa in un altro modo (Snap Layouts, trascinata): torna visibile
-            if (a && a->zoomAtteso && !EqualRect(&wr, &a->fin)) {
+            if (a && a->zoomAtteso && !EqualRect(&wr, &a->fin) && !fotoPerGelatina(a)) {
                 // ...tranne l'affiancamento di FluidWin: lo spostamento e' il suo comando (l'evento puo' arrivare prima del
                 // passo dei fotogrammi, misurato: prima qui si annullava e la meta' destra compariva senza animazione)
                 if (a->comando == COMANDO_POSIZIONA && a->comandoDato && a->attesa == 3) { avviaZoom(h, it->second); break; }
@@ -3954,12 +4546,21 @@ static void gestisciEvento(DWORD ev, HWND h) {
 static std::unordered_map<HWND, ULONGLONG> gSospette;
 
 static void controlloSicurezza() {
+    if (gDockOk && gAnim.empty()) gDock.finestraInVolo(false);
     const ULONGLONG adesso = GetTickCount64();
     std::vector<HWND> daMostrare;
     // rese trasparenti alla creazione: si aspetta che compaiano, ma non per sempre (finestre mai mostrate)
     // (quelle col thread ancora in corso restano: la risposta arriva comunque)
-    for (auto it = gInAttesa.begin(); it != gInAttesa.end();)
-        it = it->second.pronta && (ora() - it->second.t > 5.0 || !IsWindow(it->first)) ? gInAttesa.erase(it) : std::next(it);
+    // (gia' visibile per Windows da oltre 1 s: la comparsa e' passata senza vederla, non c'e' niente da aspettare)
+    for (auto it = gInAttesa.begin(); it != gInAttesa.end();) {
+        const double da = ora() - it->second.t;
+        bool basta = it->second.pronta && (da > 5.0 || !IsWindow(it->first));
+        if (!basta && it->second.pronta && da > 1.0 && IsWindowVisible(it->first)) {
+            BOOL velata = FALSE; DwmGetWindowAttribute(it->first, DWMWA_CLOAKED, &velata, sizeof(velata));
+            basta = !velata;
+        }
+        it = basta ? gInAttesa.erase(it) : std::next(it);
+    }
     for (HWND h : gNascoste) {
         if (!IsWindow(h)) { daMostrare.push_back(h); continue; }
         if (gInAttesa.count(h)) { gSospette.erase(h); continue; }
@@ -3969,7 +4570,18 @@ static void controlloSicurezza() {
     }
     for (auto it = gSospette.begin(); it != gSospette.end();)
         it = gNascoste.count(it->first) ? std::next(it) : gSospette.erase(it);
-    for (HWND h : daMostrare) { logf("sicurezza: rimostro %p", h); rendiVisibileFinestra(h); }
+    for (HWND h : daMostrare) {
+        // Due casi diversi: una finestra che si vede ed era rimasta trasparente (un errore) e una creata e mai mostrata (di
+        // servizio, o velata da Windows), che torna solo opaca e nessuno se ne accorge
+        if (gLog) {
+            BOOL velata = FALSE; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &velata, sizeof(velata));
+            wchar_t c[64] = L""; GetClassNameW(h, c, 64);
+            if (!IsWindow(h)) logf("finestra %p chiusa: tolta dall'elenco", h);
+            else if (!IsWindowVisible(h) || velata) logf("finestra %p (%ls) mai mostrata: torna opaca", h, c);
+            else logf("sicurezza: rimostro %p (%ls)", h, c);
+        }
+        rendiVisibileFinestra(h);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3998,7 +4610,7 @@ static void impostaPausa(bool p) {
         it = gInAttesa.erase(it);
     }
     gNateVelate.clear();
-    if (gGenioOk && gGenio.visibile) { gGenio.svuota(); gGenio.mostra(false); }
+    if (gGenioOk && gGenio.visibile) { gGenio.svuota(); chiudiGenio(); }
     if (p) {
         for (HWND h : std::vector<HWND>(gNascoste.begin(), gNascoste.end())) rendiVisibileFinestra(h);
         for (auto& [h, f] : gFoto) f.libera();
@@ -4031,6 +4643,17 @@ static bool gWinMaschera = false, gAltMaschera = false, gF4Preso = false;
 // 1.5.0, R2). Si controlla con lo stato di Windows
 static bool winVero() { return ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0; }
 static bool winTenuto() { return gWinGiu.load(std::memory_order_relaxed) && winVero(); }   // (dal gancio del mouse)
+// Per rimandare un tasto con Win (thread principale): Win e' giu' e il suo rilascio non e' gia' in coda dietro al gancio. Lo
+// stato di Windows da solo non basta: con un tocco veloce il rilascio e' trattenuto, Win risulta ancora giu' e il tasto
+// arrivava dopo, da solo, all'app davanti (Win+D scriveva una 'd', 10 volte su 12). Letto e mandato tenendo gWinOrdine,
+// che il gancio prende per mandare il rilascio: cosi' resta dietro
+static bool winPerInvio() { return gWinGiu.load() && winVero(); }
+static bool rilasciaWin(const INPUT* in, int n) {
+    AcquireSRWLockExclusive(&gWinOrdine);
+    const bool ok = invio::manda(in, n);
+    ReleaseSRWLockExclusive(&gWinOrdine);
+    return ok;
+}
 static const UINT WM_WIN_RIMASTO = WM_APP + 72;
 // (thread del gancio di tastiera) Win risultava giu' ma per Windows non lo e': rilascio non visto, stato azzerato
 static void controllaWinRimasto() {
@@ -4042,7 +4665,7 @@ static const ULONG_PTR FIRMA_PROVA_TASTI = 0x464C5054;   // "FLPT": tasti delle 
 static DWORD gFrecciaPresa = 0;   // Win+Su/Giu trattenuto: ripetizioni e rilascio di quella freccia restano qui
 static const UINT WM_VOLUME = WM_APP + 6, WM_PANORAMICA = WM_APP + 7, WM_RICERCA = WM_APP + 8, WM_IMPOSTAZIONI = WM_APP + 9, WM_PANNELLO = WM_APP + 10, WM_CHIUDI_FG = WM_APP + 11, WM_APPUNTI = WM_APP + 46;
 // scorciatoie di FluidWin (dalle impostazioni): tasti del volume, Alt+Tab (panoramica), Win+Tab (ricerca), Win+V (appunti)
-static std::atomic<bool> gTastiVolume{false}, gTastoPanoramica{false}, gTastoRicerca{false}, gTastoWin{true}, gTastoAppunti{true}, gTastoMenuX{true}, gTastoEsegui{true};
+static std::atomic<bool> gTastiVolume{false}, gTastoPanoramica{false}, gTastoRicerca{false}, gTastoWin{true}, gTastoAppunti{true}, gTastoMenuX{true}, gTastoEsegui{true}, gTastoDesktop{false};
 static const UINT WM_MENU_X = WM_APP + 90;   // Win+X: il menu di FluidWin (menux.h)
 static const UINT WM_ESEGUI_TASTO = WM_APP + 91;   // Win+R: la Esegui di FluidWin (esegui.h)
 
@@ -4072,7 +4695,7 @@ static void altTabVeloce();   // Alt lasciato dopo Alt+Tab (panoramica: si va su
 static const ULONG_PTR FIRMA_DESTRO = 0x464C5744;   // "FLWD": clic destro rimandato da FluidWin
 static std::atomic<bool> gMenuDestro{false};
 static bool gDestroPreso = false;
-static HHOOK gHookMouse = nullptr;
+// (gHookMouse: dichiarato con lo scudo, in alto)
 
 // Tasto sinistro: ogni pressione e rilascio va al thread principale (WM_SINISTRO: wParam bit 0 = pressione, bit 1 =
 // trattenuto; lParam = punto), che decide se preparare un ingrandimento. Si trattengono solo i casi pubblicati dal
@@ -4080,9 +4703,71 @@ static HHOOK gHookMouse = nullptr;
 // resta quello vero). Mai con i tasti scambiati (SendInput li rimanderebbe scambiati) ne' con FluidWin bloccato
 static const UINT WM_SINISTRO = WM_APP + 40;
 static const UINT WM_ZOOM_TASTO = WM_APP + 41;   // Win+Su/Giu trattenuto (wParam comando, lParam finestra)
+static const UINT WM_DESKTOP_TASTO = WM_APP + 96; // Win+D trattenuto (#56)
 static const UINT WM_DOCK_NUMERO = WM_APP + 74;  // Win+1..9/0 (wParam: 1..10), #50
 static UINT_PTR gTimerTr = 0;   // (thread del gancio) scadenza dei trattenuti
+// Destro, centrale e laterali rimandati durante il volo (il sinistro ha la sua coda). Il rilascio e le pressioni dopo si
+// mettono in fila dietro: la prima versione rimandava solo la pressione, il rilascio la superava e per Windows il tasto
+// restava premuto per sempre. Allora il mouse va tutto alla finestra in primo piano e il resto, dock compreso, e' sordo
+static std::atomic<int> gAltriInCoda{0};
+static void altroInviato(UINT, UINT) { gAltriInCoda--; }
+// Rete di sicurezza, per un invio che Windows sblocca tardi: tasto di cui abbiamo trattenuto la pressione o il rilascio, visto
+// rilasciare dal gancio e ancora giu' per Windows (anche il solo rilascio: buttato con gli invii bloccati, il tasto restava giu'). 0 sinistro, 1 destro, 2 centrale, 3 e 4 laterali
+static std::atomic<ULONGLONG> gSuVisto[5]{};
+static std::atomic<bool> gGiuRimandato[5]{};
+static void controllaTastiMouse() {
+    if (GetSystemMetrics(SM_SWAPBUTTON)) return;
+    static const int VK[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
+    static const DWORD SU[5] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_XUP, MOUSEEVENTF_XUP};
+    for (int i = 0; i < 5; i++) {
+        const ULONGLONG su = gSuVisto[i].load();
+        if (!gGiuRimandato[i].load() || !su || GetTickCount64() - su < 700) continue;
+        if (GetAsyncKeyState(VK[i]) & 0x8000) {
+            INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = SU[i]; in.mi.dwExtraInfo = i ? FIRMA_VOLO : FIRMA_SINISTRO;
+            in.mi.mouseData = i == 3 ? XBUTTON1 : i == 4 ? XBUTTON2 : 0;
+            if (!invio::manda(&in, 1)) continue;   // (invii ancora bloccati: si riprova al prossimo giro)
+            logf("mouse: tasto %d rimasto premuto dopo un clic rimandato, rilasciato", i);
+        }
+        gGiuRimandato[i] = false;
+    }
+}
+// (gancio, con gTrLock preso) in fila dietro agli altri; ritorna quante voci di in[] mandare subito. Coda piena: si rinuncia ad
+// aspettare, tutto riparte adesso e questo per ultimo
+static int accodaTr(const Trattenuto& e, ULONGLONG ora, INPUT* in) {
+    if (gTrN > 0 && gTrN <= GTR_MAX && (e.flag & TR_ROTELLE) && gTrCoda[gTrN - 1].flag == e.flag) {   // scatti di seguito: uno solo, sommato
+        gTrCoda[gTrN - 1].dati = gTrCoda[gTrN - 1].dati + e.dati;
+        return 0;
+    }
+    if (gTrN < 0 || gTrN >= GTR_MAX) {
+        gTrAttesa = nullptr; gTrFino = 0;
+        int n = prendiCodaTr(in);
+        const int k = altroRimandato(in + n, e, true);
+        if (e.flag & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_LEFTUP)) { in[n + k - 1].mi.dwExtraInfo = FIRMA_SINISTRO; gTrInVolo++; }
+        gTrArrivo = e.pt; segnaPunto(e.pt);
+        return n + k;
+    }
+    if (gTrN == 0 && !gTrMossa) gTrDa = ora;
+    gTrCoda[gTrN++] = e;
+    // niente da aspettare (nessuna attesa, niente in volo): riparte subito, in ordine
+    return !gTrAttesa && gTrInVolo == 0 && gTrInviando == 0 ? prendiCodaTr(in) : 0;
+}
 static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
+    bool inVolo = false;
+    const ULONG_PTR firma = code == HC_ACTION ? ((const MSLLHOOKSTRUCT*)l)->dwExtraInfo : 0;
+    const bool altroGiu = w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN, altroSu = w == WM_RBUTTONUP || w == WM_MBUTTONUP || w == WM_XBUTTONUP;
+    const int tasto = w == WM_LBUTTONDOWN || w == WM_LBUTTONUP ? 0 : w == WM_RBUTTONDOWN || w == WM_RBUTTONUP ? 1 : w == WM_MBUTTONDOWN || w == WM_MBUTTONUP ? 2 :
+                      !altroGiu && !altroSu ? -1 : code == HC_ACTION && HIWORD(((const MSLLHOOKSTRUCT*)l)->mouseData) == XBUTTON2 ? 4 : 3;
+    if (code == HC_ACTION && tasto >= 0 && firma != FIRMA_SINISTRO && firma != FIRMA_VOLO) {
+        const bool giuVero = altroGiu || w == WM_LBUTTONDOWN;
+        gSuVisto[tasto] = giuVero ? 0 : GetTickCount64();
+        if (giuVero) gGiuRimandato[tasto] = false;
+    }
+    // (anche i nostri rimandati: l'ultimo che passa e' quello che Windows vede)
+    if (code == HC_ACTION && (tasto == 0 || tasto == 1)) presaMouse(altroGiu || w == WM_LBUTTONDOWN);
+    static ULONGLONG rotellaFino = 0;   // (thread del gancio) la rotella si rimanda ancora, dietro a quella rimasta in coda
+    if (code == HC_ACTION && (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL)) 
+        inVolo = voloCliccabile(firma != FIRMA_VOLO && firma != FIRMA_SINISTRO) && firma != FIRMA_VOLO && firma != FIRMA_SINISTRO && !invio::bloccato() &&
+                 !((w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN) && GetSystemMetrics(SM_SWAPBUTTON));   // (SendInput li rimanderebbe scambiati)
     if (code == HC_ACTION && winTenuto() &&
         (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL)) {
         gWinConAltro.store(true, std::memory_order_relaxed);
@@ -4093,9 +4778,9 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
         if (m->dwExtraInfo != FIRMA_SINISTRO) {
             bool tieni = false;
             AcquireSRWLockExclusive(&gTrLock);
-            if (gTrN > 0 || gTrInVolo > 0) {
+            if (!invio::bloccato() && (gTrN > 0 || gTrMossa || gTrInVolo > 0 || gTrInviando > 0)) {
                 if (gTrN == 0 && !gTrMossa) gTrDa = GetTickCount64();
-                gTrMossa = true; gTrUltimo = m->pt; tieni = true;
+                muoviTrattenuto(*m); tieni = true;
             }
             ReleaseSRWLockExclusive(&gTrLock);
             if (tieni) { if (!gTimerTr) gTimerTr = SetTimer(nullptr, 0, 50, nullptr); return 1; }
@@ -4105,12 +4790,13 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
         const MSLLHOOKSTRUCT* m = (const MSLLHOOKSTRUCT*)l;
         const bool giu = w == WM_LBUTTONDOWN;
         INPUT in[GTR_INPUT]; int n = 0;
-        bool tieni = false;
+        bool tieni = false, seconda = false;
         AcquireSRWLockExclusive(&gTrLock);
+        const POINT pt = m->dwExtraInfo == FIRMA_SINISTRO ? m->pt : puntoVero(m->pt);
         if (m->dwExtraInfo == FIRMA_SINISTRO) {
-            // uno dei nostri rimandati: passa. Quando sono passati tutti, quelli arrivati intanto ripartono dietro
+            // uno dei nostri rimandati: passa. Quelli arrivati intanto ripartono quando l'invio e' finito (trInviato): mai
+            // da qui, che siamo dentro a quell'invio
             if (gTrInVolo > 0) gTrInVolo--;
-            if (gTrInVolo == 0 && (gTrN > 0 || gTrMossa) && !gTrAttesa) n = prendiCodaTr(in);
         } else if (!giu && gTrIngoiaSu) {
             // rilascio della seconda pressione scartata (vedi WM_TR_SCARTA): non passa, come la sua pressione
             gTrIngoiaSu = false;
@@ -4120,47 +4806,36 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
             if (giu) gTrIngoiaSu = false;   // (una pressione nuova: quel rilascio non puo' piu' arrivare)
             const ULONGLONG ora = GetTickCount64();
             // FluidWin bloccato o tasti scambiati: niente piu' attese del thread principale (l'ordine resta)
-            const bool vivo = uiViva() && !GetSystemMetrics(SM_SWAPBUTTON);
+            const bool guasto = invio::bloccato();
+            const bool vivo = !guasto && uiViva() && !GetSystemMetrics(SM_SWAPBUTTON);
             if (!vivo) { gTrAttesa = nullptr; gTrFino = 0; }
             // seconda pressione di un doppio clic: solo se sotto c'e' ancora la finestra del primo clic (non un'altra,
             // magari elevata, portata davanti nel frattempo: R20261114-022427-S6). Da qui aspetta la copertura
             // (non con Win tenuto: Win + doppio clic e' di chi usa Win + mouse, PR #43)
-            const bool doppio = vivo && giu && !winTenuto() && ora < gTrFino && PtInRect(&gTrFascia, m->pt) &&
-                                std::abs(m->pt.x - gTrPunto.x) <= GetSystemMetrics(SM_CXDOUBLECLK) && std::abs(m->pt.y - gTrPunto.y) <= GetSystemMetrics(SM_CYDOUBLECLK) &&
-                                GetAncestor(WindowFromPoint(m->pt), GA_ROOT) == gTrDoppioH;
-            if (doppio) { gTrAttesa = gTrDoppioH; gTrFino = 0; }
+            const bool doppio = vivo && giu && !winTenuto() && ora < gTrFino && PtInRect(&gTrFascia, pt) &&
+                                std::abs(pt.x - gTrPunto.x) <= GetSystemMetrics(SM_CXDOUBLECLK) && std::abs(pt.y - gTrPunto.y) <= GetSystemMetrics(SM_CYDOUBLECLK) &&
+                                GetAncestor(WindowFromPoint(pt), GA_ROOT) == gTrDoppioH;
+            seconda = doppio;
+            if (doppio) { gTrAttesa = gTrDoppioH; gTrFino = 0; if (!inVolo) nonContare(); }
             // dietro a quelli trattenuti o in volo l'evento aspetta il suo turno (mai davanti: R20261114-022427-S2)
-            tieni = gTrN > 0 || gTrInVolo > 0 || (!giu && gTrAttesa) || doppio;
+            // (invii bloccati: niente si potrebbe rimandare, quindi niente si trattiene)
+            tieni = !guasto && (gTrN > 0 || gTrInVolo > 0 || gTrInviando > 0 || (!giu && gTrAttesa) || doppio || inVolo);
             if (tieni) {
-                const Trattenuto e = {giu ? (DWORD)MOUSEEVENTF_LEFTDOWN : (DWORD)MOUSEEVENTF_LEFTUP, m->pt, m->time};
-                if (gTrN < 0 || gTrN >= GTR_MAX) {
-                    // coda piena: si rinuncia ad aspettare, tutto riparte adesso e questo per ultimo
-                    gTrAttesa = nullptr; gTrFino = 0;
-                    n = prendiCodaTr(in);
-                    in[n] = INPUT{}; in[n].type = INPUT_MOUSE;
-                    in[n].mi.dx = normaX(e.pt.x); in[n].mi.dy = normaY(e.pt.y);
-                    in[n].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | e.flag;
-                    in[n].mi.time = e.ora; in[n].mi.dwExtraInfo = FIRMA_SINISTRO;
-                    n++; gTrInVolo++;
-                } else {
-                    if (gTrN == 0 && !gTrMossa) gTrDa = ora;
-                    gTrCoda[gTrN++] = e;
-                    // niente da aspettare (nessuna attesa, niente in volo): riparte subito, in ordine
-                    if (!gTrAttesa && gTrInVolo == 0) n = prendiCodaTr(in);
-                }
+                gGiuRimandato[0] = true;
+                n = accodaTr({giu ? (DWORD)MOUSEEVENTF_LEFTDOWN : (DWORD)MOUSEEVENTF_LEFTUP, pt, m->time, inVolo, 0}, ora, in);
             }
         }
         ReleaseSRWLockExclusive(&gTrLock);
-        if (n) SendInput((UINT)n, in, sizeof(INPUT));   // (nel gancio: niente registro)
+        mandaTr(in, n);
         if (m->dwExtraInfo != FIRMA_SINISTRO) {
-            PostMessageW(gMessaggi, WM_SINISTRO, (giu ? 1 : 0) | (tieni ? 2 : 0), MAKELPARAM((short)m->pt.x, (short)m->pt.y));
+            PostMessageW(gMessaggi, WM_SINISTRO, (giu ? 1 : 0) | (tieni ? 2 : 0) | (seconda ? 32 : 0) | (pt.x != m->pt.x || pt.y != m->pt.y ? 64 : 0), MAKELPARAM((short)pt.x, (short)pt.y));
             if (tieni && !gTimerTr) gTimerTr = SetTimer(nullptr, 0, 50, nullptr);
         }
         if (tieni) return 1;
     }
     if (code == HC_ACTION && (w == WM_RBUTTONDOWN || w == WM_RBUTTONUP)) {
         const MSLLHOOKSTRUCT* m = (const MSLLHOOKSTRUCT*)l;
-        if (m->dwExtraInfo != FIRMA_DESTRO) {
+        if (m->dwExtraInfo != FIRMA_DESTRO && m->dwExtraInfo != FIRMA_VOLO) {
             if (w == WM_RBUTTONDOWN) {
                 const bool vista = destro::vistaShell(m->pt);
                 // (Win tenuto: Win + destro trascinato ridimensiona con Windhawk/AltDrag, il menu resta a Windows, PR #43)
@@ -4175,7 +4850,73 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
             }
         }
     }
+    // Pressione degli altri tasti o rotella in volo: rimandata subito. I rilasci, e le pressioni dopo, solo se ce n'e' una
+    // ancora in coda: dietro a lei, mai davanti
+    const bool rotella = code == HC_ACTION && (w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL) && firma != FIRMA_SINISTRO;
+    const bool altroVero = code == HC_ACTION && (altroGiu || altroSu) && firma != FIRMA_VOLO;
+    const DWORD flagAltro = w == WM_MOUSEWHEEL ? MOUSEEVENTF_WHEEL : w == WM_MOUSEHWHEEL ? MOUSEEVENTF_HWHEEL :
+                            tasto == 1 ? (altroGiu ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP) : tasto == 2 ? (altroGiu ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP) :
+                            altroGiu ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
+    const bool rotellaVolo = rotella && (inVolo || GetTickCount64() < rotellaFino);   // (la sua attesa e' piu' sotto)
+    if ((altroVero || (rotella && !rotellaVolo)) && !invio::bloccato() && !GetSystemMetrics(SM_SWAPBUTTON)) {
+        // Con un clic trattenuto, o non ancora passato, anche loro aspettano dietro: per l'app il tasto ingrandisci e' ancora
+        // premuto e, finche' dura, Windows butta via la rotella (senza FluidWin 0 perse su 60, con la 1.6.2-j 30 su 40)
+        const MSLLHOOKSTRUCT* m = (const MSLLHOOKSTRUCT*)l;
+        INPUT in[GTR_INPUT]; int n = 0;
+        AcquireSRWLockExclusive(&gTrLock);
+        const bool tieni = gTrN > 0 || gTrInVolo > 0 || gTrInviando > 0;
+        if (tieni) {
+            const DWORD dati = rotella ? (DWORD)(int)(short)HIWORD(m->mouseData) : tasto >= 3 ? (DWORD)HIWORD(m->mouseData) : 0;
+            if (tasto >= 0) gGiuRimandato[tasto] = true;
+            n = accodaTr({flagAltro, puntoVero(m->pt), m->time, inVolo, dati}, GetTickCount64(), in);
+        }
+        ReleaseSRWLockExclusive(&gTrLock);
+        mandaTr(in, n);
+        if (tieni) { if (!gTimerTr) gTimerTr = SetTimer(nullptr, 0, 50, nullptr); return 1; }
+    }
+    // (tasti scambiati: il destro non si rimanda mai, SendInput lo farebbe diventare un sinistro)
+    const bool inFila = altroVero && gAltriInCoda.load() > 0 && !(tasto == 1 && GetSystemMetrics(SM_SWAPBUTTON));
+    if (code == HC_ACTION && (altroGiu || altroSu) && firma != FIRMA_VOLO && (inVolo || inFila)) {
+        const MSLLHOOKSTRUCT* m = (const MSLLHOOKSTRUCT*)l;
+        INPUT in[2]{};
+        in[0].type = in[1].type = INPUT_MOUSE;
+        in[0].mi.dx = normaX(m->pt.x); in[0].mi.dy = normaY(m->pt.y); in[0].mi.dwExtraInfo = FIRMA_SINISTRO;
+        in[0].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        in[1].mi.time = m->time; in[1].mi.dwExtraInfo = FIRMA_VOLO;
+        in[1].mi.mouseData = tasto >= 3 ? (DWORD)HIWORD(m->mouseData) : 0;
+        in[1].mi.dwFlags = flagAltro;
+        gAltriInCoda++;
+        if (invio::manda(in, 2, altroInviato)) { gGiuRimandato[tasto] = true; return 1; }
+        gAltriInCoda--;
+    }
+    if (rotellaVolo) {
+        const MSLLHOOKSTRUCT* m = (const MSLLHOOKSTRUCT*)l;
+        INPUT in[2]{};
+        in[0].type = in[1].type = INPUT_MOUSE;
+        in[0].mi.dx = normaX(m->pt.x); in[0].mi.dy = normaY(m->pt.y); in[0].mi.dwExtraInfo = FIRMA_SINISTRO;
+        in[0].mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        in[1].mi.time = m->time; in[1].mi.dwExtraInfo = FIRMA_SINISTRO;
+        in[1].mi.mouseData = (DWORD)(short)HIWORD(m->mouseData);
+        in[1].mi.dwFlags = w == WM_MOUSEWHEEL ? MOUSEEVENTF_WHEEL : MOUSEEVENTF_HWHEEL;
+        // rotella: rimandata subito si perde ancora, 15 ms dopo arriva sempre (180 Hz, 24 prove su 24). Sembra che la
+        // destinazione segua la composizione di DWM: DwmFlush qui torna prima e non basta, e
+        // 35 ms non bastavano con lo schermo su una Vega 11, che resta indietro fino a 40 ms (6 perse su 48). Gli scatti che
+        // arrivano intanto si mettono dietro, senza altre attese
+        static const DWORD ATTESA_ROTELLA_MS = 80;
+        const bool prima = inVolo && GetTickCount64() >= rotellaFino;
+        if (prima) rotellaFino = GetTickCount64() + ATTESA_ROTELLA_MS + 80;
+        if (invio::manda(in, 2, nullptr, nullptr, prima ? ATTESA_ROTELLA_MS : 0)) return 1;
+    }
     return CallNextHookEx(nullptr, code, w, l);
+}
+
+// (thread degli invii) un blocco di trattenuti e' passato: quelli arrivati intanto tocca al gancio
+static void trInviato(UINT chiesti, UINT messi) {
+    AcquireSRWLockExclusive(&gTrLock);
+    if (gTrInviando > 0) gTrInviando--;
+    ReleaseSRWLockExclusive(&gTrLock);
+    if (gThreadMouse) PostThreadMessageW(gThreadMouse, WM_TR_RIMANDA, 0, 0);
+    if (messi != chiesti) PostMessageW(gMessaggi, WM_SINISTRO, 8, (LPARAM)messi);
 }
 
 static DWORD WINAPI threadMouse(LPVOID) {
@@ -4205,9 +4946,9 @@ static DWORD WINAPI threadMouse(LPVOID) {
                 if (s < gTrN) { for (int i = s; i + 1 < gTrN; i++) gTrCoda[i] = gTrCoda[i + 1]; gTrN--; }
                 else gTrIngoiaSu = true;
             }
-            if (!gTrAttesa && gTrInVolo == 0 && (gTrN > 0 || gTrMossa)) n = prendiCodaTr(in);
+            if (!gTrAttesa && gTrInVolo == 0 && gTrInviando == 0 && (gTrN > 0 || gTrMossa)) n = prendiCodaTr(in);
             ReleaseSRWLockExclusive(&gTrLock);
-            if (n) { const UINT messi = SendInput((UINT)n, in, sizeof(INPUT)); if (messi != (UINT)n) PostMessageW(gMessaggi, WM_SINISTRO, 8, (LPARAM)messi); }
+            mandaTr(in, n);
             continue;
         }
         if (m.message == WM_TR_RIMANDA) {
@@ -4215,9 +4956,9 @@ static DWORD WINAPI threadMouse(LPVOID) {
             // ripartira' quando i rimandati ripassano dal gancio)
             INPUT in[GTR_INPUT]; int n = 0;
             AcquireSRWLockExclusive(&gTrLock);
-            if (!gTrAttesa && gTrInVolo == 0 && (gTrN > 0 || gTrMossa)) n = prendiCodaTr(in);
+            if (!gTrAttesa && gTrInVolo == 0 && gTrInviando == 0 && (gTrN > 0 || gTrMossa)) n = prendiCodaTr(in);
             ReleaseSRWLockExclusive(&gTrLock);
-            if (n) { const UINT messi = SendInput((UINT)n, in, sizeof(INPUT)); if (messi != (UINT)n) PostMessageW(gMessaggi, WM_SINISTRO, 8, (LPARAM)messi); }
+            mandaTr(in, n);
             continue;
         }
         if (m.message == WM_TIMER && gTimerTr && m.wParam == gTimerTr) {
@@ -4227,12 +4968,17 @@ static DWORD WINAPI threadMouse(LPVOID) {
             INPUT in[GTR_INPUT]; int n = 0;
             const ULONGLONG ora = GetTickCount64();
             AcquireSRWLockExclusive(&gTrLock);
+            const bool guasto = invio::bloccato() && (gTrN > 0 || gTrMossa || gTrInviando > 0 || gTrAttesa);
+            if (guasto) {   // un invio non torna (vedi invio.h): via tutto, il mouse passa come se FluidWin non ci fosse
+                gTrAttesa = nullptr; gTrFino = 0; gTrN = 0; gTrMossa = false; gTrInVolo = 0; gTrInviando = 0;
+            }
             if (gTrInVolo > 0 && ora - gTrVoloDa > GTR_SCADENZA_MS) gTrInVolo = 0;
             if ((gTrN > 0 || gTrMossa) && ora - gTrDa > GTR_SCADENZA_MS) { gTrAttesa = nullptr; gTrFino = 0; gTrInVolo = 0; n = prendiCodaTr(in); }
-            else if ((gTrN > 0 || gTrMossa) && !gTrAttesa && gTrInVolo == 0) n = prendiCodaTr(in);   // (via libera persa)
-            const bool fermo = gTrN == 0 && gTrInVolo == 0 && !gTrMossa;
+            else if ((gTrN > 0 || gTrMossa) && !gTrAttesa && gTrInVolo == 0 && gTrInviando == 0) n = prendiCodaTr(in);   // (via libera persa)
+            const bool fermo = gTrN == 0 && gTrInVolo == 0 && gTrInviando == 0 && !gTrMossa;
             ReleaseSRWLockExclusive(&gTrLock);
-            if (n) { SendInput((UINT)n, in, sizeof(INPUT)); PostMessageW(gMessaggi, WM_SINISTRO, 4, 0); }
+            if (n) { mandaTr(in, n); PostMessageW(gMessaggi, WM_SINISTRO, 4, 0); }
+            if (guasto) PostMessageW(gMessaggi, WM_SINISTRO, 16, 0);
             if (fermo) { KillTimer(nullptr, gTimerTr); gTimerTr = 0; }
             continue;
         }
@@ -4250,7 +4996,7 @@ static DWORD WINAPI threadMouse(LPVOID) {
         gTrAttesa = nullptr; gTrFino = 0;
         n = prendiCodaTr(in);
         ReleaseSRWLockExclusive(&gTrLock);
-        if (n) SendInput((UINT)n, in, sizeof(INPUT));
+        mandaTr(in, n);
     }
     if (gHookMouse) UnhookWindowsHookEx(gHookMouse);
     return 0;
@@ -4259,9 +5005,10 @@ static DWORD WINAPI threadMouse(LPVOID) {
 // il clic destro torna a Windows (il menu di FluidWin non si e' potuto mostrare)
 static void destroAWindows() {
     INPUT in[2]{}; in[0].type = in[1].type = INPUT_MOUSE;
-    in[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN; in[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    const bool scambiati = GetSystemMetrics(SM_SWAPBUTTON) != 0;   // (SendInput vuole il tasto fisico)
+    in[0].mi.dwFlags = scambiati ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_RIGHTDOWN; in[1].mi.dwFlags = scambiati ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_RIGHTUP;
     in[0].mi.dwExtraInfo = in[1].mi.dwExtraInfo = FIRMA_DESTRO;   // (il gancio lo riconosce e lo lascia a Windows)
-    SendInput(2, in, sizeof(INPUT));
+    invio::manda(in, 2);
 }
 
 static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
@@ -4340,7 +5087,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 for (auto& i : in) i.type = INPUT_KEYBOARD;
                 in[0].ki.wVk = 0xE8; in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
                 in[2].ki.wVk = (WORD)k->vkCode; in[2].ki.dwFlags = KEYEVENTF_KEYUP | (k->vkCode == VK_RMENU ? KEYEVENTF_EXTENDEDKEY : 0);
-                SendInput(3, in, sizeof(INPUT));
+                if (!invio::manda(in, 3)) return CallNextHookEx(nullptr, code, w, l);   // (invii bloccati: meglio il rilascio vero che un Alt rimasto giu')
                 return 1;
             }
             // Win+Su su una finestra normale, Win+Giu su una ingrandita: lo fa FluidWin (copertura, poi lo stesso comando
@@ -4393,6 +5140,19 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                 PostMessageW(gMessaggi, WM_DOCK_NUMERO, k->vkCode == '0' ? 10 : k->vkCode - '0', 0);
                 return 1;
             }
+            // Win+D: lo fa il dock, con la stessa cascata di "Mostra il desktop" e il genio (#56: FluidWin spegne le
+            // animazioni di Windows sulle finestre che segue, e con Win+D sparivano di colpo). Se il thread principale
+            // non puo' farlo (vedi desktopDaTasto) il tasto torna a Windows. Finestra elevata davanti: a Windows subito,
+            // perche' un SendInput verso di lei e' scartato (UIPI)
+            if (gWinGiu && giu && !gFrecciaPresa && k->vkCode == 'D' && gTastoDesktop && viva && gLauncherTasto && gDockOk &&
+                !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                const HWND su = gFgNonRaggiungibile.load();
+                if (su && GetAncestor(GetForegroundWindow(), GA_ROOT) == su) return CallNextHookEx(nullptr, code, w, l);
+                gFrecciaPresa = k->vkCode;   // (ripetizioni e rilascio restano qui)
+                gWinConAltro = true; gWinMaschera = true;
+                PostMessageW(gMessaggi, WM_DESKTOP_TASTO, 0, 0);
+                return 1;
+            }
             // Ctrl+Win+Sinistra/Destra (cambio di desktop virtuale): la freccia si trattiene finche' FluidWin ha
             // fotografato il desktop di prima, poi la rimanda lui (vedi cambioDesktop). Ripetizioni e rilascio della
             // freccia li prende gFrecciaPresa, qui sopra; Win e Ctrl passano come sempre
@@ -4427,7 +5187,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                     for (auto& i : in) i.type = INPUT_KEYBOARD;
                     in[0].ki.wVk = 0xE8; in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
                     in[2].ki.wVk = (WORD)k->vkCode; in[2].ki.dwFlags = KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY;
-                    SendInput(3, in, sizeof(INPUT));
+                    if (!rilasciaWin(in, 3)) return CallNextHookEx(nullptr, code, w, l);
                     return 1;
                 }
                 // (anche con un gioco o un video a tutto schermo: Win apre il launcher di FluidWin, non lo Start)
@@ -4438,7 +5198,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                     for (auto& i : in) i.type = INPUT_KEYBOARD;
                     in[0].ki.wVk = 0xE8; in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
                     in[2].ki.wVk = (WORD)k->vkCode; in[2].ki.dwFlags = KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY;
-                    SendInput(3, in, sizeof(INPUT));
+                    if (!rilasciaWin(in, 3)) return CallNextHookEx(nullptr, code, w, l);
                     PostMessageW(gMessaggi, WM_APRI_LAUNCHER, 0, 0);
                     return 1;
                 }
@@ -4502,14 +5262,8 @@ static std::wstring diagnostica() {
     wchar_t b[512];
     auto riga = [&](const wchar_t* fmt, ...) { va_list a; va_start(a, fmt); vswprintf(b, 512, fmt, a); va_end(a); t += b; t += L"\r\n"; };
     // FluidWin
-    {
-        wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
-        DWORD h = 0, n = GetFileVersionInfoSizeW(p, &h); std::wstring ver = L"?";
-        if (n) { std::vector<BYTE> v(n); VS_FIXEDFILEINFO* f = nullptr; UINT lf = 0;
-            if (GetFileVersionInfoW(p, 0, n, v.data()) && VerQueryValueW(v.data(), L"\\", (void**)&f, &lf) && f) {
-                wchar_t s[32]; swprintf(s, 32, L"%u.%u.%u", HIWORD(f->dwFileVersionMS), LOWORD(f->dwFileVersionMS), HIWORD(f->dwFileVersionLS)); ver = s; } }
-        riga(L"FluidWin %ls", ver.c_str());
-    }
+    const std::wstring& ver = impostazioni::Finestra::versione();
+    riga(L"FluidWin %ls", ver.empty() ? L"?" : ver.c_str());
     // Windows
     {
         auto leggi = [](const wchar_t* nome) { wchar_t s[128] = L""; DWORD n = sizeof(s);
@@ -4618,6 +5372,7 @@ static void applicaImpostazioni() {
     gTastoMenuX = v.winX;
     gTastoEsegui = v.winR;
     gTastoWin = v.tastoWin;
+    gTastoDesktop = v.genio;   // (senza genio Win+D resta di Windows)
     gBanner.accendi(v.banner);
     gMenuDestro = v.menuDestro;
     menu::stile = v.stileMenu;   // (vale dal prossimo menu che si apre)
@@ -4660,12 +5415,70 @@ static void applicaImpostazioni() {
          v.gelatina, v.genio, v.volume, v.angolo, v.winTab, v.winS, v.banner, v.lingua);
 }
 
+// ---- Win+D (#56) ----
+// Una finestra che il dock non potrebbe ridurre (elevata, o che non conosce: Gestione attivita'...) resterebbe sul
+// desktop: in quel caso tutto Win+D resta a Windows, che le riduce tutte (senza genio)
+static HWND finestraFuoriDalDock(const std::vector<HWND>& delDock) {
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(h) || IsIconic(h)) continue;
+        const LONG_PTR st = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        const bool conosciuta = std::find(delDock.begin(), delDock.end(), h) != delDock.end();
+        if (!conosciuta) {
+            if (!(st & WS_MINIMIZEBOX) || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || GetWindow(h, GW_OWNER)) continue;
+            DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
+            if (pid == GetCurrentProcessId()) continue;
+            DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl));
+            if (cl) continue;
+            return h;
+        }
+        if (!livelloRaggiungibile(h) || (st & WS_DISABLED)) return h;   // (con un dialogo aperto non si riduce: SC_MINIMIZE ignorato)
+    }
+    return nullptr;
+}
+
+// (thread principale) Win+D trattenuto dal gancio
+static void desktopDaTasto() {
+    const char* perche = gPausa ? "in pausa" : !gMovimento ? "animazioni spente" : !gDockOk ? "senza dock" : nullptr;
+    HWND fuori = nullptr;
+    if (!perche) {
+        if (gDock.desktopDaTastiera([&fuori](const std::vector<HWND>& f) { fuori = finestraFuoriDalDock(f); return fuori != nullptr; })) { logf("Win+D: lo fa il dock"); return; }
+        perche = fuori ? "una finestra che il dock non puo' ridurre" : "niente da ridurre ne' da rimettere";
+    }
+    // torna a Windows: lo stesso tasto, iniettato. Win puo' essere gia' stato lasciato: si rimanda intorno al tasto (con
+    // la maschera 0xE8, altrimenti si aprirebbe lo Start), come in cambioDesktop
+    AcquireSRWLockExclusive(&gWinOrdine);
+    const bool win = winPerInvio();
+    INPUT in[6]{};
+    UINT n = 0;
+    auto tasto = [&](WORD v, DWORD fl) {
+        INPUT& i = in[n++]; i.type = INPUT_KEYBOARD; i.ki.wVk = v; i.ki.dwFlags = fl;
+        if (v != 0xE8) i.ki.wScan = (WORD)MapVirtualKeyW(v, MAPVK_VK_TO_VSC);
+    };
+    if (!win) tasto(VK_LWIN, KEYEVENTF_EXTENDEDKEY);
+    tasto('D', 0); tasto('D', KEYEVENTF_KEYUP);
+    if (!win) { tasto(0xE8, 0); tasto(0xE8, KEYEVENTF_KEYUP); tasto(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP); }
+    invio::manda(in, (int)n);
+    ReleaseSRWLockExclusive(&gWinOrdine);
+    // (quale finestra: senza, dal registro non si capiva perche' sul PC dell'utente Win+D andava a Windows)
+    wchar_t cl[64] = L"";
+    if (fuori) GetClassNameW(fuori, cl, 64);
+    logf("Win+D: lo fa Windows (%s%s) %p %ls%s", perche, win ? "" : ", Win rimandato", (void*)fuori, cl,
+         fuori && !livelloRaggiungibile(fuori) ? " elevata" : "");
+}
+
 // Angolo in alto a sinistra dello schermo principale: col mouse fermo li' (e nessun tasto premuto) si apre la
 // panoramica. Si riarma quando il mouse se ne va.
 static void controllaAngolo() {
     static int fermo = 0; static bool armato = true;
     if (!impostazioni::valori().angolo || !gLauncherTasto || gPanoramica.aperta()) { fermo = 0; return; }
-    POINT pt; GetCursorPos(&pt);
+    // Con la richiesta di amministratore (UAC) o lo schermo bloccato lo schermo e' di un altro desktop: GetCursorPos
+    // risponde "accesso negato" e non scrive il punto. Prima si usava lo stesso, e un punto rimasto a 0,0 era proprio
+    // l'angolo: risposto alla richiesta si apriva la panoramica (issue #65). Dopo si riarma solo col mouse visto altrove
+    POINT pt{};
+    if (!GetCursorPos(&pt)) {
+        if (armato) logf("angolo: mouse non leggibile (altro desktop, errore %lu), disarmato", GetLastError());
+        fermo = 0; armato = false; return;
+    }
     const RECT s = vetro::areaPrimaria();
     const bool dentro = pt.x <= s.left + 1 && pt.y <= s.top + 1 && pt.x >= s.left - 1 && pt.y >= s.top - 1;
     if (!dentro) { fermo = 0; armato = true; return; }
@@ -4750,7 +5563,9 @@ static void suAggiorna(WPARAM w, LPARAM l) {
         logf("aggiornamenti: avviso per la %ls (questa %ls)", v.testo.c_str(), gAggVersione.c_str());
         gAggAvviso.mostra(v, gAggVersione);
     } else if (w == 2) gAggAvviso.avanzamento(l / 1000.0);
-    else if (w == 3) { gAggAvviso.fatto(); SetTimer(gMessaggi, 22, 900, nullptr); }   // (si legge "Riavvio...", poi si riavvia)
+    // installata: l'avviso offre "Riavvia ora" (gAggAvviso.riavvia). Prima FluidWin si riavviava da solo dopo 0,9 s, e
+    // scaricare, sostituire e avviare un exe nuovo tutto di fila e' cio' che Bitdefender ha bloccato (issue #63)
+    else if (w == 3) gAggAvviso.fatto();
     else if (w == 4) { std::wstring e; { std::lock_guard<std::mutex> g(gAggLock); e = gAggErrore; } gAggAvviso.errore(e); }
 }
 
@@ -4775,6 +5590,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
         logf("Win+%d: app %d del dock %s", (int)w % 10, (int)w, ok ? "aperta" : "assente");
         return 0;
     }
+    if (m == WM_DESKTOP_TASTO) { desktopDaTasto(); return 0; }
     if (m == WM_AFFIANCA_TASTO) { if (w == 2) riquadroDaTastiera((HWND)l); else suAffiancaTasto(w != 0, (HWND)l); return 0; }
     if (m == WM_CAMBIO_DESKTOP) { cambioDesktop((UINT)w); return 0; }
     if (m == WM_AGGIORNA) { suAggiorna(w, l); return 0; }
@@ -4975,7 +5791,6 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (w == 24) { affiancaPasso(); return 0; }   // trascinamento: casella sotto il mouse e anteprima
             if (w == 25) { staccaPasso(); return 0; }     // stacco dall'ingrandita trascinata dalla barra
             if (w == 21) { KillTimer(h, 21); if (impostazioni::valori().aggiornamenti) controllaAggiornamenti(); return 0; }
-            if (w == 22) { KillTimer(h, 22); gAggAvviso.nascondi(); SetTimer(h, 23, 260, nullptr); return 0; }   // (esce animato, poi il riavvio)
             if (w == 23) { KillTimer(h, 23); if (gAggProva) logf("aggiornamenti: prova, niente riavvio"); else riavvia("aggiornamento installato"); return 0; }
             if (w == TIMER_ALT_TAB) {
                 // Alt ancora premuto: compare la panoramica. Se quella di prima si sta ancora chiudendo, si riprova tra poco
@@ -4997,6 +5812,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
                 const UINT d = dpiPrincipale();
                 if (d != gDpiAvvio) { logf("scala cambiata: %u -> %u dpi", gDpiAvvio, d); riavvia("la scala dello schermo e' cambiata"); }
                 else if (gDockOk && gDock.scalaCambiata()) riavvia("la scala dello schermo del dock e' cambiata");   // (dock su un altro schermo)
+                else if (gpu::schedaCambiata()) riavvia("schermo del portatile acceso: si disegna con la sua scheda");
                 return 0;
             }
             if (w == 7) {
@@ -5005,7 +5821,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
                 controllaAngolo();
                 if (!gChiusure.empty()) pulisciChiusure();
                 // fine di un trascinamento fatto dall'app: tasto sinistro rilasciato
-                if (gTrascinoApp && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { HWND f = gTrascinoApp; gTrascinoApp = nullptr; suFineSpostamento(f); }
+                if (gTrascinoApp && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) { HWND f = gTrascinoApp; gTrascinoApp = nullptr; suFineSpostamento(f); if (gDockOk) gDock.controllaFinestre(); }
                 // fine del trascinamento di Windows mai arrivata (finestra chiusa, evento perso): dopo 2 s col tasto su si dimentica
                 static int suSenzaFine = 0;
                 suSenzaFine = gInSpostamento && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? suSenzaFine + 1 : 0;
@@ -5067,6 +5883,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
             }
             controllaPrimoPiano();
+            controllaTastiMouse();
             controllaGuardiano();
             rimettiFinestreRidotte();
             std::erase_if(gApertureComposte, [](const auto& p) { return p.second.apparsa < 0 && ora() - p.second.sfondo->t > 3.0; });
@@ -5119,7 +5936,28 @@ static void uscitaEmergenza(DWORD pid, HANDLE proc) {
     if (HANDLE t = OpenProcess(PROCESS_TERMINATE, FALSE, pid)) { TerminateProcess(t, 3); CloseHandle(t); }
 }
 
-static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma) {
+// Il thread principale di FluidWin (il primo nato nel processo), se la sua maniglia non e' arrivata da FluidWin: cercarlo
+// qui non basta, perche' gia' finito non si trova piu' e si aspetterebbe un altro thread, magari quello che non finisce mai. Serve oltre al processo: un thread fermo dentro il
+// kernel (SendInput che non torna, vedi invio.h) tiene in vita il processo anche dopo la chiusura forzata, e il guardiano
+// che aspettava solo quello non rimetteva mai a posto la barra di Windows
+static HANDLE threadPrincipaleDi(DWORD pid) {
+    const HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (s == INVALID_HANDLE_VALUE) return nullptr;
+    HANDLE primo = nullptr; ULONGLONG nato = ~0ull;
+    THREADENTRY32 e{}; e.dwSize = sizeof(e);
+    for (BOOL ok = Thread32First(s, &e); ok; ok = Thread32Next(s, &e)) {
+        if (e.th32OwnerProcessID != pid) continue;
+        const HANDLE t = OpenThread(SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION, FALSE, e.th32ThreadID);
+        FILETIME c, x, k, u;
+        if (!t) continue;
+        const ULONGLONG q = GetThreadTimes(t, &c, &x, &k, &u) ? ((ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime) : ~0ull;
+        if (q < nato) { if (primo) CloseHandle(primo); primo = t; nato = q; } else CloseHandle(t);
+    }
+    CloseHandle(s);
+    return primo;
+}
+
+static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma, HANDLE thread) {
     // il mutex dell'istanza resta aperto anche qui: finito il FluidWin, il guardiano lo prende prima di ripristinare, e
     // un FluidWin nuovo aspetta che lo lasci (vedi wWinMain, R20261121-001054-S14)
     const HANDLE istanza = CreateMutexW(nullptr, FALSE, NOME_ISTANZA);
@@ -5132,9 +5970,12 @@ static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma) {
     bool riavvioVoluto;
     if (!p) riavvioVoluto = f && WaitForSingleObject(f, 0) == WAIT_OBJECT_0;   // (processo gia' finito e non riapribile)
     else {
-        HANDLE h[2]; DWORD n = 0;
+        HANDLE h[3]; DWORD n = 0;
         if (f) h[n++] = f;   // il segnale per primo: se arrivano insieme (riavvio) vince lui
         h[n++] = p;
+        // (preso solo a processo vivo: con la maniglia aperta il PID e' ancora suo)
+        const HANDLE principale = WaitForSingleObject(p, 0) != WAIT_TIMEOUT ? nullptr : valida(thread) ? thread : threadPrincipaleDi(pid);
+        if (principale) h[n++] = principale;
         // scorciatoia d'emergenza su questo thread (WM_HOTKEY nella sua coda). Gia' presa: per esempio dal guardiano del
         // FluidWin di prima, in un riavvio, che finisce un attimo dopo; si riprova ogni 2 s per mezzo minuto
         bool tasto = RegisterHotKey(nullptr, TASTO_EMERGENZA, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F12) != FALSE;
@@ -5156,7 +5997,11 @@ static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma) {
                 if (msg.message == WM_HOTKEY && msg.wParam == TASTO_EMERGENZA) uscitaEmergenza(pid, p);
         }
         if (tasto) UnregisterHotKey(nullptr, TASTO_EMERGENZA);
-        riavvioVoluto = f && r == WAIT_OBJECT_0;
+        // finito il thread principale ma non ancora il processo: di norma e' questione di un attimo. Dopo 5 s e' uno che
+        // non sparira' (vedi threadPrincipaleDi) e Windows si rimette a posto lo stesso
+        if (principale && r == WAIT_OBJECT_0 + n - 1) WaitForSingleObject(p, 5000);
+        if (principale) CloseHandle(principale);
+        riavvioVoluto = f && (r == WAIT_OBJECT_0 || WaitForSingleObject(f, 0) == WAIT_OBJECT_0);
     }
     if (propria) CloseHandle(propria);
     if (riavvioVoluto) ExitProcess(0);   // riavvio voluto: ci pensa il FluidWin nuovo
@@ -5180,7 +6025,7 @@ static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma) {
     if (istanza) {
         for (int ms = 0; ms < 300000; ms += 500) {
             const DWORD r = WaitForSingleObject(istanza, 500);
-            if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) break;
+            if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) { spegniPronto(); break; }
             if (r == WAIT_FAILED || prontoAltrui()) ExitProcess(0);
         }
     }
@@ -5193,17 +6038,19 @@ static int guardiano(DWORD pid, HANDLE proc, HANDLE ferma) {
 
 static HANDLE gFermaGuardiano = nullptr;   // l'evento qui sopra (ereditabile, senza nome)
 static HANDLE gIoPerGuardiano = nullptr;   // questo processo, ereditabile, solo SYNCHRONIZE
+static HANDLE gThreadPerGuardiano = nullptr;   // il thread principale, idem
 
-// Avvia FluidWin.exe <argomento> <pid> <processo> <evento> lasciandogli ereditare solo quelle due maniglie
-static bool avviaConManiglie(const wchar_t* argomento, DWORD pid, HANDLE proc, HANDLE ferma, PROCESS_INFORMATION& pi) {
+// Avvia FluidWin.exe <argomento> <pid> <processo> <evento> <thread> lasciandogli ereditare solo quelle tre maniglie
+static bool avviaConManiglie(const wchar_t* argomento, DWORD pid, HANDLE proc, HANDLE ferma, HANDLE thread, PROCESS_INFORMATION& pi) {
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     // sulla riga di comando solo le maniglie che il figlio eredita davvero (0 le altre): un valore non ereditato nel
     // figlio non e' quell'oggetto, e potrebbe essere un altro (R20261113-120814-S1)
-    HANDLE eredita[2]; DWORD quante = 0;
+    HANDLE eredita[3]; DWORD quante = 0;
     if (proc) eredita[quante++] = proc;
     if (ferma) eredita[quante++] = ferma;
-    wchar_t cmd[MAX_PATH + 128];
-    swprintf(cmd, MAX_PATH + 128, L"\"%ls\" %ls %lu %llu %llu", exe, argomento, pid, (unsigned long long)(UINT_PTR)proc, (unsigned long long)(UINT_PTR)ferma);
+    if (thread) eredita[quante++] = thread;
+    wchar_t cmd[MAX_PATH + 160];
+    swprintf(cmd, MAX_PATH + 160, L"\"%ls\" %ls %lu %llu %llu %llu", exe, argomento, pid, (unsigned long long)(UINT_PTR)proc, (unsigned long long)(UINT_PTR)ferma, (unsigned long long)(UINT_PTR)thread);
     if (!quante) {   // nessuna maniglia: niente da ereditare, il guardiano usera' il PID
         STARTUPINFOW s{}; s.cb = sizeof(s);
         return CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &pi);
@@ -5227,7 +6074,7 @@ static bool avviaConManiglie(const wchar_t* argomento, DWORD pid, HANDLE proc, H
 // eredita le due maniglie e le passa al guardiano; esce con 1 se lo ha creato, 0 se non c'e' riuscito
 // Esce col PID del guardiano (i PID sono multipli di 4: mai 0 ne' 1), cosi' FluidWin lo puo' tenere d'occhio (vedi
 // controllaGuardiano); 0 se non l'ha creato
-static int lanciaGuardiano(DWORD pid, HANDLE proc, HANDLE ferma) {   // il processo intermedio
+static int lanciaGuardiano(DWORD pid, HANDLE proc, HANDLE ferma, HANDLE thread) {   // il processo intermedio
     PROCESS_INFORMATION pi;
 #ifdef FLUIDWIN_PROVE
     // (solo build di debug: FLUIDWIN_PROVA_GUARDIANO=lento, intermedio che ci mette 7 s; =nessuno, nessun guardiano)
@@ -5235,7 +6082,7 @@ static int lanciaGuardiano(DWORD pid, HANDLE proc, HANDLE ferma) {   // il proce
       if (!wcscmp(p, L"lento")) Sleep(7000);
       if (!wcscmp(p, L"nessuno")) ExitProcess(0); }
 #endif
-    if (!avviaConManiglie(L"--guardiano", pid, proc, ferma, pi)) ExitProcess(0);
+    if (!avviaConManiglie(L"--guardiano", pid, proc, ferma, thread, pi)) ExitProcess(0);
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     ExitProcess(pi.dwProcessId > 1 ? pi.dwProcessId : 1);
     return 0;
@@ -5271,7 +6118,7 @@ static void guardianoFiglio() {
 #endif
     PROCESS_INFORMATION pi;
     gGuardianoManca = false;
-    if (avviaConManiglie(L"--guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, pi)) { CloseHandle(pi.hThread); gGuardiano = pi.hProcess; }
+    if (avviaConManiglie(L"--guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, gThreadPerGuardiano, pi)) { CloseHandle(pi.hThread); gGuardiano = pi.hProcess; }
     else { gGuardianoManca = true; logf("guardiano: non avviato (%lu)", GetLastError()); }
 }
 
@@ -5281,10 +6128,12 @@ static void avviaGuardiano(DWORD attesa = 5000) {   // attesa: quanto aspettare 
     // resta acceso, li ferma tutti)
     if (!gFermaGuardiano) gFermaGuardiano = CreateEventW(&sa, TRUE, FALSE, nullptr);   // (manuale: resta acceso per tutti i guardiani)
     if (!gIoPerGuardiano && !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &gIoPerGuardiano, SYNCHRONIZE, TRUE, 0)) gIoPerGuardiano = nullptr;
+    // (sempre dal thread principale: avvio e controllaGuardiano)
+    if (!gThreadPerGuardiano && !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &gThreadPerGuardiano, SYNCHRONIZE, TRUE, 0)) gThreadPerGuardiano = nullptr;
     if (!gFermaGuardiano || !gIoPerGuardiano) logf("guardiano: maniglie non create (%lu), ripiego sul PID", GetLastError());
     gGuardianoManca = false;
     PROCESS_INFORMATION pi;
-    if (gFermaGuardiano && gIoPerGuardiano && avviaConManiglie(L"--lancia-guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, pi)) {
+    if (gFermaGuardiano && gIoPerGuardiano && avviaConManiglie(L"--lancia-guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, gThreadPerGuardiano, pi)) {
         CloseHandle(pi.hThread);
         // Intermedio lento (oltre 5 s): il guardiano puo' ancora nascere. La sua maniglia resta (gIntermedio) e il
         // controllo ne legge l'esito quando finisce; intanto non se ne avvia un altro (due guardiani insieme
@@ -5457,8 +6306,43 @@ static HMONITOR monitorDelRitmo() {
     return MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
 }
 
+// Misura dei fotogrammi delle animazioni di finestre (solo con --log): una riga per ogni secondo di animazione con
+// intervalli fra un fotogramma e l'altro, lavoro del passo e attese, e lo schermo che da' il ritmo. Serve a capire
+// dai registri di chi ha due schermi (e due schede) dove va il tempo quando la gelatina o il genio scattano
+struct MisuraFotogrammi {
+    double t0 = -1, ultimo = -1, sDt = 0, mDt = 0, sPasso = 0, mPasso = 0, sAtt = 0, mAtt = 0;
+    int n = 0, lunghi = 0, saltati = 0;
+    HMONITOR m = nullptr; double per = 0; bool lento = false;
+    void scrivi(double adesso) {
+        if (n > 1) logf("misura: %d fotogrammi in %.2f s, schermo %p a %.1f Hz (%s); intervallo medio %.1f max %.1f ms, lunghi %d, saltati %d; "
+                        "passo medio %.1f max %.1f ms; attese medio %.1f max %.1f ms; genio %d gelatine %d aperture %d chiusure %d; su piu' schede insieme %u",
+                        n, adesso - t0, (void*)m, per > 0 ? 1.0 / per : 0.0, lento ? "vblank suo" : "orologio DWM",
+                        sDt / (n - 1) * 1000, mDt * 1000, lunghi, saltati, sPasso / n * 1000, mPasso * 1000, sAtt / n * 1000, mAtt * 1000,
+                        (int)gAnim.size(), (int)gGelatine.size(), (int)gAperture.size(), chiusureAttive() ? 1 : 0, gGenio.suPiuSchede);
+        gGenio.suPiuSchede = 0;
+        *this = MisuraFotogrammi{};
+    }
+};
+static MisuraFotogrammi gMisura;
+// Le righe "misura:" contano solo i fotogrammi disegnati: il tempo fra uno e l'altro passa anche nei messaggi e negli
+// eventi delle finestre (una PeekMessage li consegna tutti insieme) e nelle attese dei fotogrammi saltati. Solo con --log
+struct MisuraCiclo {
+    int giri = 0, maxEventi = 0; double sMsg = 0, mMsg = 0, sSalto = 0, mSalto = 0;
+    void scrivi() {
+        if (giri) logf("ciclo: %d giri; messaggi ed eventi %.1f ms in tutto, giro piu' lungo %.1f; eventi %d (%d spostamenti) per %.1f ms, il piu' lento %.2f, al massimo %d in un giro; attese dei saltati %.1f ms, la piu' lunga %.1f",
+                       giri, sMsg * 1000, mMsg * 1000, gEvN, gEvPos, gEvSomma * 1000, gEvMax * 1000, maxEventi, sSalto * 1000, mSalto * 1000);
+        *this = MisuraCiclo{}; gEvN = gEvPos = 0; gEvSomma = gEvMax = 0;
+    }
+};
+static MisuraCiclo gCiclo;
+
+// Prove (solo con --log). --prova-dock-fermo: il dock non si ridisegna mentre una finestra va o torna dal dock.
+// --prova-tempi: lavoro della scheda video e attese, a fine animazione (vedi genio::Motore::misuraTempi)
+static bool gProvaDockFermo = false;
+static struct { int n = 0; double somma = 0, massimo = 0; } gTempiDock;
 static void unFotogramma() {
     gBattito = GetTickCount64();
+    const double tInizio = ora();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     const bool animazioni = !gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || cambioDesktopAttivo() || overlayDaSvuotare();
     // Schermo piu' lento dell'orologio di DWM (75 Hz col principale a 165 Hz): il ritmo lo da' il vblank di quello
@@ -5466,10 +6350,13 @@ static void unFotogramma() {
     // di ogni fotogramma era quello del principale: movimento a strappi irregolari (audit sul doppio schermo, P1)
     const HMONITOR mr = monitorDelRitmo();
     double perLento = 0;
-    const bool lento = ritmo::piuLento(mr, &perLento) && ritmo::aspettaVBlank(mr);
+    // Anche uno schermo piu' veloce del principale (144 Hz col principale a 60) vuole il suo: vedi ritmo::ritmoProprio
+    const bool suo = ritmo::ritmoProprio(mr, &perLento) || ((genio::provaPresent == 4 || genio::provaPresent == 5) && perLento > 0 && mr != MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    const bool lento = suo && ritmo::aspettaVBlank(mr);
     static bool lentoPrima = false;
-    if (lento != lentoPrima) { lentoPrima = lento; logf("ritmo: %s", lento ? "schermo piu' lento di DWM, si aspetta il suo vblank" : "orologio di DWM"); if (lento) logf("ritmo: schermo a %.1f Hz, DWM a %.1f Hz", 1.0 / perLento, ritmo::periodoDwm() > 0 ? 1.0 / ritmo::periodoDwm() : 0.0); }
-    gGenio.intervallo = lento ? 0 : 1;
+    if (lento != lentoPrima) { lentoPrima = lento; logf("ritmo: %s", lento ? "schermo con un ritmo suo, si aspetta il suo vblank" : "orologio di DWM"); if (lento) logf("ritmo: schermo a %.1f Hz, DWM a %.1f Hz", 1.0 / perLento, ritmo::periodoDwm() > 0 ? 1.0 / ritmo::periodoDwm() : 0.0); }
+    gGenio.intervallo = lento ? 0 : 1; gGenio.ritmoSu = mr;
+    if ((gDockOk && gDock.serveFotogramma()) || gAffAnteprima.inMoto) gGenio.disturboFino = ora() + 0.1;
     // istante del fotogramma: con lo schermo lento il suo prossimo vblank (appena passato quello atteso)
     double t = lento ? ora() + perLento : tempoProssimoFotogramma();
     // Lo stesso istante di quello appena disegnato (il ciclo e' tornato qui prima del vblank, perche' il Present(1) del
@@ -5480,14 +6367,48 @@ static void unFotogramma() {
     // animazioni di finestre: col solo dock il salto costava un fotogramma su cinque (portatile a 165 Hz: 132 fps invece
     // di 165, prova 3 dell'amico), e li' un istante ripetuto non si vede (il dock segue il mouse, non una curva nel tempo)
     static double ultimoT = -1;
-    if (!lento && animazioni && t <= ultimoT + 0.0005) { aspettaComposizione(); return; }
+    if (!lento && animazioni && t <= ultimoT + 0.0005) {
+        const double ta = ora();
+        aspettaComposizione();
+        if (gLog && gMisura.n) { gMisura.saltati++; gCiclo.sSalto += ora() - ta; gCiclo.mSalto = std::max(gCiclo.mSalto, ora() - ta); }
+        return;
+    }
     ultimoT = t;
+    const double tPasso = ora();
+    gestisciMossa();
     if (animazioni) passo(t);
+    const double tDopoPasso = ora();
     // il ritmo lo da' una sola attesa del vblank per fotogramma: lo schermo lento (gia' fatta), il genio se e' a
     // schermo, altrimenti il dock, altrimenti DwmFlush
     bool atteso = lento || (gGenio.visibile && !gGenio.perso);
-    if (gDockOk && gDock.serveFotogramma()) { gDock.disegna(t, !atteso); atteso = true; }
+    const bool dockFermo = gProvaDockFermo && atteso && std::any_of(gAnim.begin(), gAnim.end(), [](const Anim& a) { return a.genio; });
+    if (gDockOk && !dockFermo && gDock.serveFotogramma()) {
+        const double t0 = ora();
+        gDock.disegna(t, !atteso); atteso = true;
+        if (gGenio.misuraTempi && gGenio.visibile) { gTempiDock.n++; gTempiDock.somma += ora() - t0; gTempiDock.massimo = std::max(gTempiDock.massimo, ora() - t0); }
+    }
+    if (gTempiDock.n && !gGenio.visibile) {
+        logf("tempi: dock ridisegnato %d volte durante l'animazione, media %.1f max %.1f ms", gTempiDock.n, gTempiDock.somma / gTempiDock.n * 1000, gTempiDock.massimo * 1000);
+        gTempiDock = {};
+    }
     if (!atteso) aspettaComposizione();
+    if (gLog) {
+        MisuraFotogrammi& mi = gMisura;
+        if (!animazioni) { if (mi.n) mi.scrivi(tInizio); }
+        else {
+            if (mi.n == 0) { mi.t0 = tInizio; mi.m = mr; mi.lento = lento; mi.per = ritmo::periodo(mr); }
+            else {
+                const double dt = tInizio - mi.ultimo, rif = mi.per > 0 ? mi.per : ritmo::periodoDwm();
+                mi.sDt += dt; mi.mDt = std::max(mi.mDt, dt);
+                if (rif > 0 && dt > rif * 1.5) mi.lunghi++;
+            }
+            const double lavoro = tDopoPasso - tPasso, attese = (tPasso - tInizio) + (ora() - tDopoPasso);
+            mi.sPasso += lavoro; mi.mPasso = std::max(mi.mPasso, lavoro);
+            mi.sAtt += attese; mi.mAtt = std::max(mi.mAtt, attese);
+            mi.ultimo = tInizio; mi.n++;
+            if (mr != mi.m || lento != mi.lento || tInizio - mi.t0 >= 1.0) { mi.scrivi(ora()); gCiclo.scrivi(); }
+        }
+    }
     if (!daDisegnare()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     // GPU persa (driver aggiornato o riavviato): dock e genio non si disegnano piu', FluidWin si riavvia
     if ((gGenioOk && gGenio.perso) || (gDockOk && gDock.perso)) riavvia("la GPU e' stata persa");
@@ -5510,20 +6431,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     int argc; wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     bool riavviato = false, vuoleLog = false;
-    bool provaGpu = false;
+    bool provaGpu = false, provaDockFermo = false, provaTempi = false, provaGelUno = false;
     bool gpuSchermo = false;
     HANDLE prima = nullptr;   // il FluidWin di prima in un riavvio (--dopo): finche' vive il suo "pronto" non conta
     std::wstring versioneFinta;   // --versione-finta x.y.z (solo con --log): per provare l'avviso degli aggiornamenti
     for (int i = 1; argv && i < argc; i++) {
-        // --guardiano / --lancia-guardiano <pid> <processo> <evento> (maniglie ereditate: vedi guardiano)
+        // --guardiano / --lancia-guardiano <pid> <processo> <evento> <thread> (maniglie ereditate: vedi guardiano)
         const bool g = !wcscmp(argv[i], L"--guardiano"), lg = !wcscmp(argv[i], L"--lancia-guardiano");
         if ((g || lg) && i + 1 < argc) {
             const DWORD pid = wcstoul(argv[i + 1], nullptr, 10);
             const HANDLE proc = i + 2 < argc ? (HANDLE)(UINT_PTR)wcstoull(argv[i + 2], nullptr, 10) : nullptr;
             const HANDLE ferma = i + 3 < argc ? (HANDLE)(UINT_PTR)wcstoull(argv[i + 3], nullptr, 10) : nullptr;
+            const HANDLE thread = i + 4 < argc ? (HANDLE)(UINT_PTR)wcstoull(argv[i + 4], nullptr, 10) : nullptr;
             LocalFree(argv);
             if (prima) CloseHandle(prima);   // (solo con --dopo prima di --guardiano, che FluidWin non scrive mai)
-            return g ? guardiano(pid, proc, ferma) : lanciaGuardiano(pid, proc, ferma);
+            return g ? guardiano(pid, proc, ferma, thread) : lanciaGuardiano(pid, proc, ferma, thread);
         }
         // riavvio (vedi riavvia): prima si aspetta che il FluidWin di prima abbia finito di rimettere tutto a posto
         if (!wcscmp(argv[i], L"--dopo") && i + 1 < argc) {
@@ -5532,11 +6454,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (prima) WaitForSingleObject(prima, 15000);
         }
         if (!wcscmp(argv[i], L"--log")) vuoleLog = true;
+        if (!wcscmp(argv[i], L"--prova-invii") && i + 1 < argc) invio::io().provaFermo = _wtoi(argv[i + 1]);   // (solo con --log: vedi invio.h)
         if (!wcscmp(argv[i], L"--versione-finta") && i + 1 < argc) versioneFinta = argv[i + 1];
         if (!wcscmp(argv[i], L"--prova-gpu")) provaGpu = true;   // (solo con --log: vedi dock::Motore::provaGpu)
+        if (!wcscmp(argv[i], L"--prova-invii-ms") && i + 1 < argc) invio::io().provaFermoMs = wcstoul(argv[i + 1], nullptr, 10);
+        if (!wcscmp(argv[i], L"--prova-dock-fermo")) provaDockFermo = true;
+        if (!wcscmp(argv[i], L"--prova-tempi")) provaTempi = true;
+        if (!wcscmp(argv[i], L"--prova-gelatina-uno")) provaGelUno = true;
+        if (!wcscmp(argv[i], L"--prova-carico-fermo")) genio::provaCaricoFermo = true;
+        if (!wcscmp(argv[i], L"--prova-zoom-senza-foto")) gProvaZoomSenzaFoto = true;
+        if (!wcscmp(argv[i], L"--prova-dock") && i + 1 < argc) gDock.rimediVetro = _wtoi(argv[i + 1]);   // (vedi dock::Motore::finestraInVolo)
+        if (!wcscmp(argv[i], L"--prova-scheda")) genio::provaScheda = true;   // (solo con --log: vedi genio.h)
+        if (!wcscmp(argv[i], L"--prova-superfici")) genio::provaSuperfici = true;   // (solo con --log: vedi genio.h)
+        if (!wcscmp(argv[i], L"--gpu-predefinita")) gpu::predefinita = true;   // (la scheda che sceglie Windows, per confrontare: vedi gpu.h)
+        if (!wcscmp(argv[i], L"--prova-present") && i + 1 < argc) genio::provaPresent = _wtoi(argv[i + 1]);   // (solo con --log: vedi genio.h)
+        if (!wcscmp(argv[i], L"--genio-una-gpu")) gGenio.unaSola = true;   // (genio e gelatina su una scheda sola, per confrontare)
         if (!wcscmp(argv[i], L"--gpu-per-schermo")) gpuSchermo = true;   // (dock sulla scheda del suo schermo: vedi dock::Motore::gpuPerSchermo)
     }
     if (argv) LocalFree(argv);
+    if (!vuoleLog) { gDock.rimediVetro = dock::Motore::RIMEDI; genio::provaPresent = 0; genio::provaSuperfici = genio::provaScheda = genio::provaCaricoFermo = gProvaZoomSenzaFoto = false; }
+    gProvaGelUno = vuoleLog && provaGelUno;
 
     // Istanza unica. Il mutex lo tiene aperto anche il guardiano, che lo prende per ripristinare Windows quando questo
     // FluidWin finisce: esiste gia' ma nessuno lo possiede = un guardiano sta finendo (o ha finito) il suo ripristino,
@@ -5550,18 +6487,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // un ripristino lungo del guardiano faceva perdere un avvio voluto (R20261121-115445-S2 e conferma del giro 3).
     // Cinque minuti restano come limite per un FluidWin appeso nel suo ripristino
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        bool preso = false;
+        // Prima di tutto il mutex: se nessuno lo tiene, il segnale "pronto" e' di un FluidWin morto a meta' (vedi spegniPronto)
+        const DWORD subito = WaitForSingleObject(mutex, 0);
+        bool preso = subito == WAIT_OBJECT_0 || subito == WAIT_ABANDONED;
         // In un riavvio il segnale puo' essere ancora quello del FluidWin di prima che sta chiudendo: non conta finche'
         // quel processo vive. Prima valeva dopo 20 s fissi, e un FluidWin vecchio lento a chiudere (piu' di 35 s con
         // l'attesa di --dopo) faceva uscire quello nuovo: FluidWin restava chiuso (R20261121-140048-S7)
         auto primaViva = [&] { return prima && WaitForSingleObject(prima, 0) == WAIT_TIMEOUT; };
-        for (int ms = 0; ms < 300000 && !(!primaViva() && prontoAltrui()); ms += 500) {
+        for (int ms = 0; !preso && ms < 300000 && !(!primaViva() && prontoAltrui()); ms += 500) {
             const DWORD r = WaitForSingleObject(mutex, 500);
             if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) { preso = true; break; }
             if (r == WAIT_FAILED) break;
         }
         if (!preso) { if (prima) CloseHandle(prima); return 0; }   // un altro FluidWin e' acceso davvero
     }
+    spegniPronto();   // (da qui fino al ripristino iniziale fatto non si e' pronti)
     if (prima) CloseHandle(prima);
     // il registro si apre solo ora: una seconda copia avviata per sbaglio svuoterebbe quello della prima
     // (dopo un riavvio continua quello di prima)
@@ -5575,7 +6515,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // da qui FluidWin cambia lo stato di Windows (barra, dock): un guardiano vecchio che aspetta non deve piu'
     // ripristinare, e una copia nuova deve uscire (vedi prontoAltrui). Resta aperto fino alla fine del processo
     static HANDLE pronto = CreateEventW(nullptr, TRUE, TRUE, NOME_PRONTO);
-    (void)pronto;
+    if (pronto) SetEvent(pronto);   // (gia' esistente, se quello morto a meta' lo tiene aperto: allora e' spento)
     riprendiPrimoPiano();
     avviaGuardiano();
     SetUnhandledExceptionFilter(suCrash);
@@ -5588,6 +6528,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
     SetLayeredWindowAttributes(gOverlay, 0, 255, LWA_ALPHA);
     aggiornaOrigine();
+    if (gLog) { gGenio.registro = [](const char* s) { logf("%s", s); }; gAffAnteprima.registro = gGenio.registro; }
     gGenioOk = gGenio.inizializza(inst);   // senza GPU disponibile resta l'animazione a molla
     if (gGenioOk) viva::proteggi(gGenio.contesto());   // la GPU del genio la usa anche la cattura del contenuto vivo
     logf("genio disponibile: %d", (int)gGenioOk);
@@ -5600,6 +6541,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     };
     gDock.preparaChiusura = preparaChiusura;
     gDock.registro = [](const char* s) { logf("dock: %s", s); };
+    // (col tasto del mouse giu': se Windows perde la fine del trascinamento il dock non resta nascosto)
+    gDock.finestreInMoto = [] { return !gAnim.empty(); };
+    gDock.finestraInMano = [] { return (gInSpostamento || gTrascinoApp) && ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000); };
     if (gLog) notch::Notch::registroScaffale = [](const char* fase, unsigned long esito) { logf("scaffale: %s [0x%lx]", fase, esito); };
     if (gLog) notch::Notch::registro = [](const char* s) { logf("%s", s); };
     cursori::registro = [](const char* s) { logf("%s", s); };
@@ -5622,6 +6566,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gDock.impostaGitHub(impostazioni::valori().dockGitHub);
     gDock.impostaGitHubIntervallo(impostazioni::valori().githubIntervallo);
     gDock.impostaGitHubAnim(impostazioni::valori().githubAnim);
+    gProvaDockFermo = gLog && provaDockFermo; gGenio.misuraTempi = gLog && provaTempi;
     gDock.provaGpu = (gLog && provaGpu) ? 1 : gpuSchermo ? 2 : 0;
     gDockOk = gDock.inizializza(inst);
     if (!gDockOk) { gDock.chiudi(); ripristinaBarra(); }
@@ -5771,14 +6716,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     aggiorna::dettagli::registro() = [](const char* s) { logf("%s", s); };
     aggiorna::pulisci();
     gAggProva = gLog && !versioneFinta.empty();
-    gAggVersione = gAggProva ? versioneFinta : aggiorna::dettagli::versioneDi(aggiorna::dettagli::exeInUso());
+    gAggVersione = gAggProva ? versioneFinta : impostazioni::Finestra::versione();   // (letta adesso, prima di ogni aggiornamento)
     gAggAvviso.scarica = scaricaAggiornamento;
+    gAggAvviso.riavvia = [] { SetTimer(gMessaggi, 23, 260, nullptr); };   // (l'avviso esce animato, poi il riavvio)
     SetTimer(gMessaggi, 21, 15000, nullptr);
 
     if (gDockOk) {
         gLauncherTasto = !schermoInteroAttivo();
         CloseHandle(CreateThread(nullptr, 0, threadTasti, nullptr, 0, &gThreadTasti));
     }
+    if (!gLog) invio::io().provaFermo = 0;
+    if (!invio::avvia()) logf("thread degli invii non partito");
     gThreadMouseH = CreateThread(nullptr, 0, threadMouse, nullptr, 0, &gThreadMouse);   // tasto destro (menu di FluidWin)
 
     // finestre gia' aperte; quelle gia' ridotte a icona (prima dell'avvio, o rimesse a posto da ripristinaTutte)
@@ -5814,7 +6762,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (gLog && gpu::condivisa().dev) {
         IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; DXGI_ADAPTER_DESC ds{};
         if (SUCCEEDED(gpu::condivisa().dev->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&ad)) && SUCCEEDED(ad->GetDesc(&ds)))
-            logf("ritmo: FluidWin disegna con %ls", ds.Description);
+            logf("ritmo: FluidWin disegna con %ls%s", ds.Description, gpu::predefinita ? " (predefinita, --gpu-predefinita)" : "");
         if (ad) ad->Release();
         if (dd) dd->Release();
     }
@@ -5827,6 +6775,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool attivo = true;
     while (attivo) {
         if (!daDisegnare()) {
+            gestisciMossa();   // (gelatina tolta nel frattempo, per esempio in pausa)
             if (GetMessageW(&msg, nullptr, 0, 0) <= 0) break;
             TranslateMessage(&msg); DispatchMessageW(&msg);
             gBattito = GetTickCount64();   // (vivo: ha appena finito un messaggio, vedi uiViva)
@@ -5845,6 +6794,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
             if (daDisegnare() && ora() - inizioEventi > 0.003) break;
         }
+        if (gLog && gMisura.n) {
+            const double d = ora() - inizioEventi;
+            gCiclo.giri++; gCiclo.sMsg += d; gCiclo.mMsg = std::max(gCiclo.mMsg, d); gCiclo.maxEventi = std::max(gCiclo.maxEventi, gEvGiro);
+        }
+        gEvGiro = 0;
         if (attivo && daDisegnare()) unFotogramma();
     }
 
@@ -5853,6 +6807,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (gThreadMouse) PostThreadMessageW(gThreadMouse, WM_QUIT, 0, 0);
     // (rimanda i clic trattenuti e toglie il gancio prima che il processo finisca: al massimo mezzo secondo)
     if (gThreadMouseH) { WaitForSingleObject(gThreadMouseH, 500); CloseHandle(gThreadMouseH); gThreadMouseH = nullptr; }
+    invio::svuota(300);
     impostaPausa(true);
     condividi::ferma();   // annulla la preparazione dei file senza aspettare prima di ripristinare Windows
     cursori::togli();   // di nuovo i cursori di Windows
@@ -5877,14 +6832,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     aggiorna::ferma();
     if (!condividi::ferma(5000)) {
         logf("condividi: il provider non finisce, chiusura dopo il ripristino di Windows");
-        ReleaseMutex(mutex);
+        lasciaIstanza(mutex);
         if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);   // (Windows gia' rimesso a posto)
         TerminateProcess(GetCurrentProcess(), 0);
     }
     // thread del widget (meteo, notizie, ricerca della citta') e delle jump list: stessa regola, i loro dati stanno in gDock
     if (!gDock.fermaWidget(3000)) {
         logf("widget o jump list: un thread non finisce, chiusura senza aspettarlo");
-        ReleaseMutex(mutex);
+        lasciaIstanza(mutex);
         if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);   // (Windows gia' rimesso a posto)
         TerminateProcess(GetCurrentProcess(), 0);
     }
@@ -5893,13 +6848,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!gDock.fermaSistema(2000)) logf("sistema: il thread di Wi-Fi/Bluetooth/luminosita' non finisce, chiusura senza aspettarlo");
     if (gAggThread && WaitForSingleObject(gAggThread, 5000) != WAIT_OBJECT_0) {
         logf("aggiornamenti: il thread non finisce, chiusura senza aspettarlo");
-        ReleaseMutex(mutex);
+        lasciaIstanza(mutex);
         if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);   // (Windows gia' rimesso a posto)
         TerminateProcess(GetCurrentProcess(), 0);
     }
     if (gLog) fclose(gLog);
     gLog = nullptr;
-    ReleaseMutex(mutex);
+    lasciaIstanza(mutex);
     // Riavvio: solo adesso, a Windows gia' rimesso a posto, i guardiani di questo FluidWin finiscono senza ripristinare.
     // Prima il segnale partiva subito: un FluidWin bloccato in chiusura restava senza guardiano (R20261121-001054-S2)
     if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);

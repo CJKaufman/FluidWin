@@ -17,7 +17,7 @@ FluidWin est une surcouche de bureau gratuite et open source qui repense la faç
 
 Portable · Aucun droit administrateur requis · Aucune modification des fichiers système de Windows
 
-[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.1](#nouveautés-de-la-version-161)
+[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.2](#nouveautés-de-la-version-162)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Une fenêtre se réduit dans le dock, puis en ressort">
@@ -132,7 +132,7 @@ les paramètres n’appliquent pas les curseurs personnalisés.
 ### Paramètres
 
 Vous pouvez activer ou désactiver chaque fonction depuis les paramètres, organisés en sections simples. Vous pouvez
-aussi choisir la langue (parmi huit), la forme des coins, l’apparence du verre du dock et l’un des fonds d’écran
+aussi choisir la langue (parmi neuf), la forme des coins, l’apparence du verre du dock et l’un des fonds d’écran
 de FluidWin.
 
 <p align="center">
@@ -141,15 +141,28 @@ de FluidWin.
 
 … et bien d’autres choses.
 
-## Nouveautés de la version 1.6.1
+## Nouveautés de la version 1.6.2
 
-Des correctifs pour deux écrans à des fréquences différentes et pour les portables peu puissants.
+Plus fluide sur les ordinateurs à deux cartes graphiques, des clics et des touches plus sûrs pendant les animations, et
+les corrections signalées sur GitHub.
 
-- **Deux écrans, plus fluides** : les animations, le dock et l’onde de la recherche suivent maintenant la fréquence de l’écran où ils se trouvent, si bien qu’un moniteur à 75 Hz à côté d’un portable à 165 Hz ne saccade plus. Une fenêtre réduite d’un écran vers le dock de l’autre garde le rythme de l’écran qu’elle traverse.
-- **Menus Capsules et Île sur les petits écrans** : sur les portables avec une mise à l’échelle élevée, les menus contextuels retombaient sur l’aspect Goutte. Ils gardent désormais le style choisi et ne se fondent en une seule pièce que si le menu déplié ne tient pas.
-- **Menus plus réactifs** : la souris ne prend plus jusqu’à une seconde de retard pendant l’ouverture d’un menu en verre.
-- **Fenêtres en verre plus légères** : la recherche, le centre de contrôle et les paramètres n’attendent plus l’écran à chaque nouveau dessin.
-- **Applications tout juste installées** : elles apparaissent dans la recherche et dans la liste des applications sans redémarrer FluidWin.
+- **Deux cartes graphiques :** quand chaque carte a ses propres écrans, le génie et la gelée sont dessinés par la carte
+  de l’écran où ils se trouvent, donc la réduction et le glisser restent fluides sur les deux. Les portables à deux
+  cartes dessinent avec celle de leur écran.
+- **Win+D avec le génie :** Afficher le bureau réduit et rétablit désormais chaque fenêtre avec l’animation (#56).
+- **Alt+Tab affiche les fenêtres de tous les écrans** (#69).
+- **Clics et touches plus sûrs :** ceux retenus un instant pendant une animation arrivent dans le bon ordre, et jamais
+  deux fois.
+- **Mises à jour :** **Télécharger** ne récupère plus que `FluidWin.exe` depuis la version officielle et le vérifie.
+  FluidWin ne redémarre que lorsque vous cliquez sur **Redémarrer maintenant**.
+- **Polonais**, la neuvième langue (#66), et BBC News Türkçe comme source d’actualités (#31).
+- **Petites corrections :** la vue d’ensemble ne s’ouvre plus toute seule après une demande UAC (#65). Ouverte depuis
+  le coin, elle répond maintenant à Échap, aux flèches et à Entrée. La liste des notifications défile avec la molette
+  et les applications du Store épinglées s’ouvrent correctement (ces trois-là par CJKaufman, merci). Animations plus
+  fluides avec l’application NVIDIA installée.
+
+> Si les animations semblent limitées à 60 fps avec une carte NVIDIA, vérifiez **Fréquence d’images maximale** dans le
+> Panneau de configuration NVIDIA, sous **Gérer les paramètres 3D**.
 
 ## Raccourcis clavier
 
@@ -228,7 +241,7 @@ Le code source est public : tout le monde peut examiner le fonctionnement de Flu
 - C’est encore une **version de jeunesse**. Je l’ai testée soigneusement sur mon PC, mais pas sur tous les PC du monde.
   Si quelque chose ne fonctionne pas, signalez-le dans les [Issues](https://github.com/clooudfn/FluidWin/issues). Dans les paramètres,
   **Général > Diagnostic > Copier** vous donne un court rapport, sans données personnelles, à coller dans votre signalement.
-- L’interface est disponible en **italien, anglais, espagnol, français, allemand, portugais, arabe et turc** ; vous
+- L’interface est disponible en **italien, anglais, espagnol, français, allemand, portugais, arabe, turc et polonais** ; vous
   pouvez changer de langue dans les paramètres. Les traductions autres que l’italien et l’anglais sont récentes :
   si une formulation vous paraît étrange, dites-le-moi.
 - FluidWin ne demande pas de droits administrateur, ne touche pas aux fichiers de Windows et n’injecte pas de code

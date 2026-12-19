@@ -16,6 +16,7 @@
 #include <dxgi1_3.h>   // IDXGIDevice3::Trim (vedi alleggerisci)
 #include <dcomp.h>
 #include "ritmo.h"   // (ritmo dello schermo della ricerca)
+#include "gpu.h"     // (la scheda su cui disegnare)
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -294,9 +295,7 @@ private:
                 if (FAILED(sc->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return false;
                 if (vis && dc) { vis->SetContent(sc); dc->Commit(); }   // (staccata da alleggerisci)
             } else {
-                D3D_FEATURE_LEVEL fl;
-                if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                             nullptr, 0, D3D11_SDK_VERSION, &dev, &fl, &ctx))) return false;
+                if (FAILED(gpu::crea(D3D11_CREATE_DEVICE_BGRA_SUPPORT, &dev, &ctx))) return false;
                 IDXGIDevice* dd = nullptr; dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dd);
                 { IDXGIDevice1* d1 = nullptr; if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice1), (void**)&d1))) { d1->SetMaximumFrameLatency(1); d1->Release(); } }
                 IDXGIFactory2* fab = nullptr;

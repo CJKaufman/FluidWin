@@ -17,7 +17,7 @@ FluidWin; uygulamaları başlatma, pencereleri yönetme ve Windows 11'i kullanma
 
 Taşınabilir · Yönetici izni gerekmez · Windows sistem dosyalarını değiştirmez
 
-[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.1'deki yenilikler](#161deki-yenilikler)
+[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.2'deki yenilikler](#162deki-yenilikler)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Dock'a küçülen ve oradan geri çıkan bir pencere">
@@ -98,7 +98,7 @@ Bir imleç paketini (DeviantArt'takiler gibi bir `.zip`, `.rar` veya `.7z`) ayar
 
 ### Ayarlar
 
-Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Sekiz dilden birini, köşelerin şeklini, dock camının görünümünü ve FluidWin'in kendi duvar kâğıtlarından birini de seçebilirsiniz.
+Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Dokuz dilden birini, köşelerin şeklini, dock camının görünümünü ve FluidWin'in kendi duvar kâğıtlarından birini de seçebilirsiniz.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="Ayarlar penceresi">
@@ -106,15 +106,19 @@ Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Se
 
 ...ve çok daha fazlası.
 
-## 1.6.1'deki yenilikler
+## 1.6.2'deki yenilikler
 
-Farklı yenileme hızlarına sahip iki ekran kullananlar ve düşük güçlü dizüstü bilgisayarlar için düzeltmeler.
+İki ekran kartlı bilgisayarlarda daha akıcı, animasyonlar sırasında daha güvenli tıklamalar ve tuşlar, ayrıca GitHub'da bildirilen düzeltmeler.
 
-- **İki ekranda daha akıcı:** Animasyonlar, dock ve arama dalgası artık bulundukları ekranın yenileme hızını izliyor. 165 Hz bir dizüstünün yanındaki 75 Hz bir monitör artık takılmıyor. Bir ekrandan diğer ekrandaki dock'a küçültülen pencere, o an geçtiği ekranın temposunu koruyor.
-- **Küçük ekranlarda Capsules ve Island menüleri:** Ölçeği yüksek dizüstülerde sağ tık menüleri Droplet görünümüne geri dönüyordu. Artık seçtiğiniz stili koruyor ve yalnızca genişletilmiş menü sığmazsa tek parçaya dönüşüyor.
-- **Daha çevik menüler:** Cam bir menü açılırken fare artık bir saniyeye kadar geride kalmıyor.
-- **Daha hafif cam pencereler:** Arama, denetim merkezi ve ayarlar artık her yeniden çizimde ekranı beklemiyor.
-- **Yeni yüklenen uygulamalar**, FluidWin'i yeniden başlatmadan aramada ve uygulama listesinde görünüyor.
+- **İki ekran kartı:** Her kartın kendi ekranları olduğunda cin ve jöle efektlerini, bulundukları ekranın kartı çizer; böylece küçültme ve sürükleme iki ekranda da akıcı kalır. İki kartlı dizüstü bilgisayarlar kendi ekranlarının kartıyla çizer.
+- **Cin efektiyle Win+D:** Masaüstünü göster artık her pencereyi animasyonla küçültüp geri getiriyor (#56).
+- **Alt+Tab tüm ekranlardaki pencereleri gösteriyor** (#69).
+- **Daha güvenli tıklamalar ve tuşlar:** Bir animasyon sırasında kısa bir an bekletilenler doğru sırayla gider, asla iki kez gitmez.
+- **Güncellemeler:** **İndir** artık resmi sürümden yalnızca `FluidWin.exe` dosyasını alıyor ve denetliyor. FluidWin yalnızca **Şimdi yeniden başlat** düğmesine tıkladığınızda yeniden başlar.
+- Dokuzuncu dil olarak **Lehçe** (#66) ve haber kaynağı olarak BBC News Türkçe (#31).
+- **Küçük düzeltmeler:** Genel görünüm bir UAC isteğinden sonra artık kendiliğinden açılmıyor (#65). Köşeden açıldığında artık Esc, ok tuşları ve Enter'a yanıt veriyor. Bildirim listesi fare tekerleğiyle kayıyor ve sabitlenmiş Store uygulamaları doğru açılıyor (bu üçü CJKaufman'dan, teşekkürler). NVIDIA uygulaması yüklüyken animasyonlar daha akıcı.
+
+> NVIDIA kartla animasyonlar 60 fps ile sınırlı görünüyorsa NVIDIA Denetim Masası'nda **3D ayarlarını yönet** altındaki **Maksimum kare hızı** ayarını kontrol edin.
 
 ## Klavye kısayolları
 
@@ -174,7 +178,7 @@ Kaynak kodu açık; herkes FluidWin'in nasıl çalıştığını inceleyebilir v
 ## Bilmekte fayda var
 
 - Bu hâlâ bir **erken sürüm**. Kendi bilgisayarımda dikkatle test ettim, ama dünyadaki her bilgisayarda değil. Bir şey çalışmazsa [Sorunlar](https://github.com/clooudfn/FluidWin/issues) bölümünde bana bildirin. Ayarlarda **Genel** > **Tanılama** > **Kopyala** ile kişisel veri içermeyen kısa bir rapor alıp bildiriminize yapıştırabilirsiniz.
-- Arayüz **İtalyanca, İngilizce, İspanyolca, Fransızca, Almanca, Portekizce (Brezilya), Arapça ve Türkçe** dillerinde kullanılabilir; dili ayarlardan değiştirebilirsiniz. İtalyanca ve İngilizce dışındaki çeviriler yeni. Kulağa tuhaf gelen bir şey varsa bana bildirin.
+- Arayüz **İtalyanca, İngilizce, İspanyolca, Fransızca, Almanca, Portekizce (Brezilya), Arapça, Türkçe ve Lehçe** dillerinde kullanılabilir; dili ayarlardan değiştirebilirsiniz. İtalyanca ve İngilizce dışındaki çeviriler yeni. Kulağa tuhaf gelen bir şey varsa bana bildirin.
 - Yönetici izni istemez, Windows dosyalarına dokunmaz ve başka uygulamalara kod enjekte etmez.
 - Yalnızca hava durumu ve şehir araması ([Open-Meteo](https://open-meteo.com)), haberler (ANSA, BBC News, The Guardian veya Al Jazeera'nın herkese açık akışları) ve açılışta GitHub'da yeni sürüm olup olmadığını denetlemek için internete bağlanır. Kişisel veri gönderilmez.
 

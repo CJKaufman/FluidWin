@@ -29,7 +29,7 @@ FluidWin is a free, open-source desktop layer that reimagines how you launch app
 
 Portable · No admin rights · No changes to Windows system files
 
-[How to try it](#how-to-try-it) · [How to quit](#how-to-close-it) · [What's new in 1.6.1](#whats-new-in-161)
+[How to try it](#how-to-try-it) · [How to quit](#how-to-close-it) · [What's new in 1.6.2](#whats-new-in-162)
 
 <p align="center">
   <img src="docs/gif/genio.gif" width="560" alt="A window minimizing into the dock and coming back out">
@@ -138,7 +138,7 @@ Windows cursors come back. It also works on Windows builds where the Windows set
 ### Settings
 
 Every feature can be turned on or off from the settings, divided into simple sections. You also choose the
-language (eight of them), the shape of the corners, how the dock glass looks, and one of FluidWin's own wallpapers.
+language (nine of them), the shape of the corners, how the dock glass looks, and one of FluidWin's own wallpapers.
 
 <p align="center">
   <img src="docs/gif/impostazioni.gif" width="560" alt="The settings window">
@@ -146,18 +146,26 @@ language (eight of them), the shape of the corners, how the dock glass looks, an
 
 ...and a lot more.
 
-## What's new in 1.6.1
+## What's new in 1.6.2
 
-Fixes for two screens with different refresh rates and for low-power laptops.
+Smoother on computers with two graphics cards, safer clicks and keys during animations, and fixes reported on GitHub.
 
-- **Two screens, smoother:** animations, the dock and the search wave now follow the refresh rate of the screen they
-  are on, so a 75 Hz monitor next to a 165 Hz laptop no longer stutters. A window minimizing from one screen to the
-  dock on the other keeps the pace of the screen it is crossing.
-- **Capsules and Island menus on small screens:** on laptops with a high scale the right-click menus fell back to the
-  Droplet look. Now they keep the style you picked, and join into one piece only if the expanded menu doesn't fit.
-- **Snappier menus:** the mouse no longer lags for up to a second while a glass menu opens.
-- **Lighter glass windows:** search, control center and settings no longer wait for the screen on every redraw.
-- **Newly installed apps** show up in search and in the app list without restarting FluidWin.
+- **Two graphics cards:** when each card drives its own screens, the genie and the jelly are drawn by the card of the
+  screen they are on, so minimizing and dragging stay smooth on both. Laptops with two cards draw on the card of
+  their screen.
+- **Win+D with the genie:** Show desktop now minimizes and restores every window with the animation (#56).
+- **Alt+Tab shows windows from every screen** (#69).
+- **Safer clicks and keys:** the ones held back for an instant during an animation are sent in the right order, and
+  never twice.
+- **Updates:** **Download** now fetches only `FluidWin.exe` from the official release and checks it. FluidWin
+  restarts only when you click **Restart now**.
+- **Polish**, the ninth language (#66), and BBC News Türkçe as a news source (#31).
+- **Smaller fixes:** the overview no longer opens by itself after a UAC prompt (#65). Opened from the corner, it now
+  responds to Esc, the arrows and Enter. The notification list scrolls with the mouse wheel, and pinned Store apps
+  open correctly (these three by CJKaufman, thank you). Animations are smoother with the NVIDIA app installed.
+
+> If animations look capped at 60 fps on an NVIDIA card, check **Max Frame Rate** in the NVIDIA Control Panel, under
+> **Manage 3D settings**.
 
 ## Keyboard shortcuts
 
@@ -233,7 +241,7 @@ The source code is public, so anyone can inspect how FluidWin works and judge th
 - This is still an **early version**. I tested it carefully on my PC, but not on every PC in the world. If something
   doesn't work, tell me in the [Issues](../../issues). In the settings, **General**, **Diagnostics**, **Copy** gives
   you a short report (with no personal data) to paste there.
-- The interface is in **Italian, English, Spanish, French, German, Portuguese, Arabic and Turkish** (you can switch in the
+- The interface is in **Italian, English, Spanish, French, German, Portuguese, Arabic, Turkish and Polish** (you can switch in the
   settings). Translations other than Italian and English are new: if something reads oddly, tell me.
 - It doesn't ask for administrator rights, doesn't touch Windows files and doesn't inject code into other apps.
 - It only goes online for the weather and the city search ([Open-Meteo](https://open-meteo.com)), the news (the public

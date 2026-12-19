@@ -134,6 +134,7 @@ public:
     void verso(const RECT& r, POINT da, HWND sotto) {
         if (!fin.fin && !crea()) return;
         if (!acceso) {   // nasce piccola attorno al mouse
+            disegnata = false;
             x = da.x - 20; y = da.y - 20; w = 40; h = 40; vx = vy = vw = vh = 0; k = 0;
             fin.aggiornaTema();
         }
@@ -145,8 +146,24 @@ public:
     // Battito acceso e spento da qui: ripartendo da fermo il tempo del fotogramma prima e' "adesso". Prima tPrec restava
     // all'ultima animazione (anche minuti prima) e il primo passo saltava sempre di 34 ms (revisione profonda G-05)
     void avvia() { if (!inMoto) { tPrec = vetro::secondi(); inMoto = true; } vetro::battito(fin.fin, 1); }
-    void ferma() { inMoto = false; vetro::fermaBattito(fin.fin, 1); }
+    void ferma() { scriviTempi(); inMoto = false; vetro::fermaBattito(fin.fin, 1); }
     bool inMoto = false;
+    void (*registro)(const char*) = nullptr;   // (--log) a ogni animazione finita, quanto aspetta ogni chiamata
+
+    // Un disegno a vuoto all'avvio (trasparente, poi nascosta): il primo disegno di Direct2D costava 46-50 ms, sul thread
+    // principale, la prima volta che compariva la casella
+    void prepara() {
+        if (fin.fin || !crea()) return;
+        const double t0 = vetro::secondi();
+        const RECT a = vetro::areaPrimaria();
+        fw = std::max(8L, (a.right - a.left) / 2); fh = std::max(8L, a.bottom - a.top);
+        fin.alfa(0);
+        fin.posizionaScalata(a.left, a.top, fw, fh, fw, fh, HWND_TOPMOST, SWP_SHOWWINDOW);
+        disegna();
+        ShowWindow(fin.fin, SW_HIDE);
+        fin.sgonfia();   // (la superficie torna alla misura giusta quando serve)
+        if (registro) { char b[80]; snprintf(b, sizeof(b), "anteprima: preparata in %.1f ms", (vetro::secondi() - t0) * 1000); registro(b); }
+    }
 
     bool messaggio(HWND, UINT m, WPARAM w, LPARAM, LRESULT& r) {
         r = 0;
@@ -160,6 +177,20 @@ private:
     bool acceso = false, uscendo = false;
     RECT obj{};
     double x = 0, y = 0, w = 0, h = 0, vx = 0, vy = 0, vw = 0, vh = 0, k = 0, tPrec = 0;
+    struct Tempo { double somma = 0, max = 0; void conta(double s) { somma += s; max = std::max(max, s); } };
+    Tempo tSposta, tDisegna, tAlfa; int passi = 0;
+    bool disegnata = false;
+    void scriviTempi() {
+        if (registro && passi) {
+            char b[300];
+            snprintf(b, sizeof(b), "anteprima: %d passi, superficie %dx%d; sposta medio %.1f max %.1f ms, disegna medio %.1f max %.1f ms, opacita' medio %.1f max %.1f ms",
+                     passi, fin.W, fin.H, tSposta.somma / passi * 1000, tSposta.max * 1000, tDisegna.somma / passi * 1000, tDisegna.max * 1000,
+                     tAlfa.somma / passi * 1000, tAlfa.max * 1000);
+            registro(b);
+        }
+        passi = 0; tSposta = tDisegna = tAlfa = {};
+    }
+    int fw = 1, fh = 1;   // misura della finestra adesso (la superficie ha quella finale)
     HWND sottoDi = nullptr;
 
     bool crea() {
@@ -179,7 +210,7 @@ private:
         if (!acceso) { ferma(); return; }   // (battito arrivato dopo la chiusura: vedi Riquadro::passo)
         const double t = vetro::secondi(), dt = std::clamp(t - tPrec, 0.001, 0.034); tPrec = t;
         bool ancora = false;
-        if (uscendo) {   // si stringe verso il centro e sfuma
+        if (uscendo) {   // sfuma
             k = std::max(0.0, k - dt / 0.16);
             if (k <= 0) { subito(); return; }
             ancora = true;
@@ -188,24 +219,40 @@ private:
             ancora |= molla(x, vx, (double)obj.left, dt); ancora |= molla(y, vy, (double)obj.top, dt);
             ancora |= molla(w, vw, (double)(obj.right - obj.left), dt); ancora |= molla(h, vh, (double)(obj.bottom - obj.top), dt);
         }
-        // margine interno di 8 punti (come i layout di Windows 11), e uscendo si rimpicciolisce del 6%
-        const double m = 8 * fin.dpi, s = uscendo ? (0.94 + 0.06 * k) : 1.0;
-        const double cx = x + w / 2, cy = y + h / 2, ww = std::max(8.0, (w - 2 * m) * s), hh = std::max(8.0, (h - 2 * m) * s);
+        // margine interno di 8 punti (come i layout di Windows 11)
+        const double m = 8 * fin.dpi;
+        const double cx = x + w / 2, cy = y + h / 2, ww = std::max(8.0, w - 2 * m), hh = std::max(8.0, h - 2 * m);
         // sotto la finestra trascinata (e sotto la gelatina, che sta nell'overlay di FluidWin)
-        fin.posiziona((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), (int)std::lround(ww), (int)std::lround(hh),
+        // superficie della misura finale, fissa per tutta l'animazione: prima si rifaceva a ogni passo, sul thread
+        // principale, mentre la gelatina si muoveva (PC con due schede: 60 messaggi lenti, in media 21 ms, fino a 59)
+        const int W0 = fin.W, H0 = fin.H;
+        fw = (int)std::lround(ww); fh = (int)std::lround(hh);
+        const double t1 = vetro::secondi();
+        fin.posizionaScalata((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), fw, fh,
+                      (int)std::lround(std::max(8.0, obj.right - obj.left - 2 * m)), (int)std::lround(std::max(8.0, obj.bottom - obj.top - 2 * m)),
                       sottoDi && IsWindow(sottoDi) ? sottoDi : HWND_TOPMOST, SWP_SHOWWINDOW);
+        const double t2 = vetro::secondi();
         fin.alfa(k);
-        disegna();
+        const double t3 = vetro::secondi();
+        // si disegna solo con la superficie nuova e da ferma: in movimento DWM stira quella che c'e' gia'. Il disegno era
+        // la parte piu' cara del passo (sulla Vega 11 7 ms, un fotogramma intero a 144 Hz: gelatina a 95-122)
+        if (!disegnata || fin.W != W0 || fin.H != H0 || (!ancora && !uscendo)) { disegna(); disegnata = true; }
+        const double t4 = vetro::secondi();
+        passi++; tSposta.conta(t2 - t1); tAlfa.conta(t3 - t2); tDisegna.conta(t4 - t3);
         if (!ancora) ferma();
     }
     void disegna() {
         if (!fin.inizia(0.6f)) return;
+        // si disegna in pixel della finestra: la scala compensa lo stiramento della superficie (vedi passo), cosi' bordo
+        // e angoli restano della misura giusta
+        const float w = (float)std::max(1, fw), h = (float)std::max(1, fh);
+        fin.rt->SetTransform(D2D1::Matrix3x2F::Scale(fin.W / w, fin.H / h));
         // un velo azzurro e un bordo chiaro sopra il vetro
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(0.35f, 0.6f, 1.0f, 0.16f) : D2D1::ColorF(0.1f, 0.45f, 1.0f, 0.12f));
-        fin.rt->FillRectangle({0, 0, (float)fin.W, (float)fin.H}, fin.pen);
+        fin.rt->FillRectangle({0, 0, w, h}, fin.pen);
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(1, 1, 1, 0.35f) : D2D1::ColorF(1, 1, 1, 0.7f));
         const float r = fin.raggio();
-        fin.rt->DrawRoundedRectangle({{1, 1, (float)fin.W - 1, (float)fin.H - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
+        fin.rt->DrawRoundedRectangle({{1, 1, w - 1, h - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
         fin.finisci();
     }
 };
