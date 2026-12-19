@@ -46,7 +46,7 @@ public:
         INPUT in[2]{};
         in[0].type = in[1].type = INPUT_KEYBOARD;
         in[0].ki.wVk = in[1].ki.wVk = 0xE8; in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-        SendInput(2, in, sizeof(INPUT));
+        invio::mandaEAspetta(in, 2);
         if (!SetForegroundWindow(h) || GetForegroundWindow() != h) SwitchToThisWindow(h, TRUE);
     }
 
@@ -79,7 +79,7 @@ public:
         if (inCorso) { chiudendo = true; scelta = nullptr; return; }
         if (!v.fin && !v.crea(L"FluidWin.Panoramica", vetro::procedura<Panoramica>, this, true, 1)) return;
         diag.clear();
-        raccogli();
+        raccogli(daAltTab);
         if (el.empty()) return;
         v.aggiornaTema();
         schermo = vetro::areaPrincipale();
@@ -114,7 +114,7 @@ public:
         std::sort(perZ.begin(), perZ.end(), [](const Elemento* a, const Elemento* b) { return a->z > b->z; });
         for (Elemento* e : perZ) if (!e->ridotta && FAILED(DwmRegisterThumbnail(v.fin, e->h, &e->th))) e->th = nullptr;
         prima = GetForegroundWindow();
-        inCorso = true; chiudendo = false; giaDavanti = false; disattivata = false; scelta = nullptr; sopra = -1; k = 0;
+        inCorso = true; chiudendo = subito = false; giaDavanti = false; disattivata = false; scelta = nullptr; sopra = -1; k = 0;
         altTab = daAltTab; ordZ.clear(); GetCursorPos(&mouseInizio);
         if (daAltTab) {
             // Tab va avanti nell'ordine di sovrapposizione (le ultime usate prima), che e' anche quello della griglia;
@@ -127,10 +127,14 @@ public:
             const int n = (int)ordZ.size();
             sopra = ordZ[(((passi - 1) % n) + n) % n];
             diag += L" ordine:"; for (int i : ordZ) { wchar_t c[48] = L""; GetClassNameW(el[i].h, c, 48); diag += L" "; diag += c; }
-            diag += L" partenza " + std::to_wstring(sopra);
+            diag += L" partenza " + std::to_wstring(sopra) + L" di " + std::to_wstring(el.size());
         }
         v.alfa(1);
-        SetForegroundWindow(v.fin);
+        // dall'angolo l'ha aperta solo il mouse: Windows non dava il primo piano, e Esc e le frecce non arrivavano.
+        // portaDavanti manda prima il tasto senza effetti che da' il permesso (con Alt+Tab bastava gia'). PR #71 di
+        // CJKaufman
+        if (daAltTab) SetForegroundWindow(v.fin); else portaDavanti(v.fin);
+        if (GetForegroundWindow() != v.fin) diag += L" (senza primo piano)";
         ciclo();
         for (auto& e : el) if (e.th) DwmUnregisterThumbnail(e.th);
         svuota();
@@ -200,6 +204,9 @@ public:
             // un'altra finestra in primo piano: si chiude senza scegliere. Non se si sta gia' chiudendo con una scelta
             // (Alt lasciato): la scelta si perdeva e si tornava alla finestra di prima
             case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE && inCorso && !chiudendo) { diag += L"; disattivata"; chiudendo = true; scelta = nullptr; disattivata = true; } return true;
+            // schermi cambiati a panoramica aperta (monitor scollegato, risoluzione): posti e misure non valgono piu', e la
+            // finestra poteva restare fuori dallo schermo con il ciclo principale fermo qui dentro. Via subito, senza volo
+            case WM_DISPLAYCHANGE: if (inCorso) { diag += L"; schermi cambiati"; chiudendo = subito = true; scelta = nullptr; } return true;
             case WM_CLOSE: if (inCorso) { chiudendo = true; scelta = nullptr; } return true;
         }
         return false;
@@ -217,6 +224,7 @@ private:
         D2D1_RECT_F a{};    // dove va nella griglia (parte visibile)
         std::wstring titolo;
         int z = 0;          // 0 = in cima
+        float q = 1;        // scala dello schermo della panoramica diviso quella dello schermo della finestra
     };
     vetro::Finestra v;
     IDWriteTextFormat* fTitolo = nullptr;
@@ -227,6 +235,7 @@ private:
     RECT schermo{};
     HWND prima = nullptr, scelta = nullptr;
     bool inCorso = false, chiudendo = false;
+    bool subito = false;       // si chiude senza animazione (schermi cambiati)
     bool giaDavanti = false;   // la scelta e' gia' stata portata davanti all'inizio della chiusura (vedi ciclo)
     int sopra = -1;
     double k = 0;   // 0 finestre al loro posto, 1 griglia
@@ -263,9 +272,13 @@ private:
         el.clear();
     }
 
-    void raccogli() {
+    // tuttiGliSchermi: con Alt+Tab anche le finestre degli altri schermi, come il selettore di Windows e come l'Alt+Tab veloce
+    // (vaiDiretta). Prima solo quelle dello schermo col dock: col dock sul monitor, quelle sul portatile non comparivano
+    // mai (issue #69). Dall'angolo resta un solo schermo: li' le finestre si dispongono partendo da dove sono
+    void raccogli(bool tuttiGliSchermi) {
         svuota();
         const RECT mon = vetro::areaPrincipale();
+        const float dMon = vetro::dpiMonitor(MonitorFromRect(&mon, MONITOR_DEFAULTTOPRIMARY));
         const bool ridotte = conRidotte && conRidotte();
         for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
             if (!IsWindowVisible(h) || (idonea && !idonea(h))) continue;
@@ -280,16 +293,21 @@ private:
                 // la griglia, vedi apri). Lo schermo non conta: una ridotta non e' su nessuno
                 WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
                 const RECT n = GetWindowPlacement(h, &wp) ? wp.rcNormalPosition : RECT{0, 0, 800, 600};
-                const LONG mw = std::max(320L, (mon.right - mon.left) / 2), mh = std::max(200L, (mon.bottom - mon.top) / 2);
-                e.da = {0, 0, std::clamp(n.right - n.left, 320L, mw), std::clamp(n.bottom - n.top, 200L, mh)};
+                // (nella scala di questo schermo: quella normale e' in pixel dello schermo da cui e' stata ridotta)
+                const float q = dMon / vetro::dpiMonitor(MonitorFromRect(&n, MONITOR_DEFAULTTOPRIMARY));
+                const LONG w0 = std::lround(320 * dMon), h0 = std::lround(200 * dMon);
+                const LONG mw = std::max(w0, (mon.right - mon.left) / 2), mh = std::max(h0, (mon.bottom - mon.top) / 2);
+                e.da = {0, 0, std::clamp((LONG)std::lround((n.right - n.left) * q), w0, mw), std::clamp((LONG)std::lround((n.bottom - n.top) * q), h0, mh)};
                 e.fin = e.da; e.ridotta = true;
             } else {
                 GetWindowRect(h, &e.fin);
                 RECT vis{}; if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &vis, sizeof(vis)))) vis = e.fin;
-                RECT x{}; if (!IntersectRect(&x, &vis, &mon)) continue;   // solo lo schermo principale
+                RECT x{};
+                if (tuttiGliSchermi ? !MonitorFromRect(&vis, MONITOR_DEFAULTTONULL) : !IntersectRect(&x, &vis, &mon)) continue;
                 if (vis.right - vis.left < 60 || vis.bottom - vis.top < 40) continue;
                 e.da = {vis.left - mon.left, vis.top - mon.top, vis.right - mon.left, vis.bottom - mon.top};
                 OffsetRect(&e.fin, -mon.left, -mon.top);
+                e.q = dMon / vetro::dpiMonitor(MonitorFromRect(&vis, MONITOR_DEFAULTTOPRIMARY));
             }
             wchar_t t[256] = L""; GetWindowTextW(h, t, 256); e.titolo = t;
             el.push_back(e);
@@ -321,7 +339,8 @@ private:
         });
     }
 
-    // griglia: righe e colonne che lasciano le miniature piu' grandi possibile
+    // griglia: righe e colonne che lasciano le miniature piu' grandi possibile. Con finestre di schermi a scale diverse
+    // le misure si riportano alla scala di questo (q): in pixel, quella di un 100% su un 200% era grande la meta'
     void disponi() {
         const float d = v.dpi, W = (float)v.W, H = (float)v.H;
         const float x0 = 48 * d, y0 = 56 * d, x1 = W - 48 * d, y1 = H - 120 * d;   // in basso resta il posto del dock
@@ -332,7 +351,7 @@ private:
             const float cw = (x1 - x0) / c, ch = (y1 - y0) / r;
             float tot = 0;
             for (const auto& e : el) {
-                const float w = (float)(e.da.right - e.da.left), h = (float)(e.da.bottom - e.da.top);
+                const float w = (e.da.right - e.da.left) * e.q, h = (e.da.bottom - e.da.top) * e.q;
                 const float s = std::min({1.0f, (cw - 36 * d) / w, (ch - 48 * d) / h});
                 tot += std::max(0.0f, s) * std::max(0.0f, s) * w * h;
             }
@@ -345,7 +364,7 @@ private:
             const int r = i / C, c = i % C;
             const int inRiga = std::min(C, n - r * C);   // l'ultima riga, se incompleta, va al centro
             const float ox = (C - inRiga) * cw / 2;
-            const float w = (float)(e.da.right - e.da.left), h = (float)(e.da.bottom - e.da.top);
+            const float w = (e.da.right - e.da.left) * e.q, h = (e.da.bottom - e.da.top) * e.q;
             const float s = std::max(0.05f, std::min({1.0f, (cw - 36 * d) / w, (ch - 48 * d) / h}));
             const float cx = x0 + ox + cw * (c + 0.5f), cy = y0 + ch * (r + 0.5f) - 10 * d;
             e.a = {cx - w * s / 2, cy - h * s / 2, cx + w * s / 2, cy + h * s / 2};
@@ -444,6 +463,7 @@ private:
                 if (msg.message == WM_QUIT) { PostQuitMessage((int)msg.wParam); return; }
                 TranslateMessage(&msg); DispatchMessageW(&msg);
             }
+            if (subito) { k = 0; return; }
             const double t = ora();
             if (chiudendo && tC < 0) {
                 tC = t; kChiusura = std::min(k, 1.0);

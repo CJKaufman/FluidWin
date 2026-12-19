@@ -26,9 +26,9 @@ namespace widget {
 struct Giorno { int codice = 0; double max = 0, min = 0; int settimana = -1; };   // settimana: 0 domenica .. 6 sabato, -1 oggi
 struct Notizia { std::wstring titolo, link, quando; };
 
-// Fonti delle notizie. F_AUTO segue la lingua di FluidWin (italiano: ANSA, inglese: BBC News); F_NESSUNA le spegne.
+// Fonti delle notizie. F_AUTO segue la lingua di FluidWin (italiano: ANSA, inglese: BBC News, turco: BBC News Türkçe); F_NESSUNA le spegne.
 // I valori finiscono nel registro (NotizieFonte): non si riordinano
-enum Fonte { F_AUTO = 0, F_ANSA = 1, F_BBC = 2, F_GUARDIAN = 3, F_ALJAZEERA = 4, F_NESSUNA = 5 };
+enum Fonte { F_AUTO = 0, F_ANSA = 1, F_BBC = 2, F_GUARDIAN = 3, F_ALJAZEERA = 4, F_NESSUNA = 5, F_BBC_TURCO = 6, F_ULTIMA = F_BBC_TURCO };
 struct InfoFonte { const wchar_t *nome, *host, *percorso; };
 inline const InfoFonte& infoFonte(int f) {
     // solo feed RSS 2.0 (<item> senza attributi): quelli RDF, come DW, il lettore qui sotto non li capisce
@@ -37,8 +37,10 @@ inline const InfoFonte& infoFonte(int f) {
         {L"BBC News", L"feeds.bbci.co.uk", L"/news/world/rss.xml"},
         {L"The Guardian", L"www.theguardian.com", L"/world/rss"},
         {L"Al Jazeera", L"www.aljazeera.com", L"/xml/rss/all.xml"},
+        {L"", L"", L""},   // F_NESSUNA
+        {L"BBC News Türkçe", L"feeds.bbci.co.uk", L"/turkce/rss.xml"},   // (issue #31)
     };
-    return fonti[std::clamp(f, (int)F_ANSA, (int)F_ALJAZEERA) - F_ANSA];
+    return fonti[std::clamp(f, (int)F_ANSA, (int)F_ULTIMA) - F_ANSA];
 }
 
 // unita' di misura: U_AUTO segue Windows (sistema di misura statunitense -> Fahrenheit e mph). Nel registro: MeteoUnita
@@ -125,14 +127,14 @@ public:
             }
         }
         DWORD v = 0; n = sizeof(v);
-        if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE, L"NotizieFonte", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v <= F_NESSUNA) fonte = (int)v;
+        if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE, L"NotizieFonte", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v <= F_ULTIMA) fonte = (int)v;
         v = 0; n = sizeof(v);
         if (RegGetValueW(HKEY_CURRENT_USER, CHIAVE, L"MeteoUnita", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS && v <= U_FAHRENHEIT) unita = (int)v;
     }
 
     // la fonte vera (F_AUTO risolta con la lingua di adesso), F_NESSUNA se le notizie sono spente
-    // (automatica: ANSA in italiano, Al Jazeera in arabo, BBC nelle altre lingue)
-    int fonteEffettiva() const { return fonte == F_AUTO ? (testi::italiano() ? F_ANSA : testi::rtl() ? F_ALJAZEERA : F_BBC) : fonte; }
+    // (automatica: ANSA in italiano, Al Jazeera in arabo, BBC News Türkçe in turco, BBC nelle altre lingue)
+    int fonteEffettiva() const { return fonte == F_AUTO ? (testi::italiano() ? F_ANSA : testi::rtl() ? F_ALJAZEERA : testi::attuale() == testi::TURCO ? F_BBC_TURCO : F_BBC) : fonte; }
     bool fahrenheit() const { return unita == U_AUTO ? fahrenheitDiWindows() : unita == U_FAHRENHEIT; }
     double gradi(double celsius) const { return fahrenheit() ? celsius * 9 / 5 + 32 : celsius; }
 
@@ -162,9 +164,9 @@ public:
         pronto = true;
     }
 
-    // fonte delle notizie (F_AUTO .. F_NESSUNA): le notizie della fonte di prima spariscono subito
+    // fonte delle notizie (F_AUTO .. F_ULTIMA): le notizie della fonte di prima spariscono subito
     void impostaFonte(int f) {
-        if (f < F_AUTO || f > F_NESSUNA || f == fonte) return;
+        if (f < F_AUTO || f > F_ULTIMA || f == fonte) return;
         const int prima = fonteEffettiva();
         fonte = f;
         scriviNumero(L"NotizieFonte", (DWORD)f);
@@ -455,7 +457,7 @@ private:
     }
 
     static void notizie(Istantanea& d, int fonte) {
-        if (fonte < F_ANSA || fonte > F_ALJAZEERA) return;
+        if (fonte < F_ANSA || fonte > F_ULTIMA || fonte == F_NESSUNA) return;
         const InfoFonte& f = infoFonte(fonte);
         const std::string x = scarica(f.host, f.percorso);
         size_t p = 0;

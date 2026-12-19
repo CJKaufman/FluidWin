@@ -202,7 +202,9 @@ struct Http {
     // legge tutto (al massimo 'tetto' byte); avanzamento(letti) a ogni pezzo; false se interrotto o oltre il tetto
     bool leggi(std::string& out, size_t tetto, const std::function<bool(size_t)>& avanzamento = nullptr) {
         DWORD n = 0;
-        while (WinHttpQueryDataAvailable(r, &n) && n > 0) {
+        while (true) {
+            if (!WinHttpQueryDataAvailable(r, &n)) return false;   // (rete caduta: la fine regolare e' riuscita con n = 0)
+            if (!n) return true;
             if (fermato() || out.size() + n > tetto) return false;
             const size_t prima = out.size(); out.resize(prima + n);
             DWORD letti = 0;
@@ -210,7 +212,6 @@ struct Http {
             out.resize(prima + letti);
             if (avanzamento && !avanzamento(out.size())) return false;
         }
-        return true;
     }
 };
 
@@ -398,7 +399,7 @@ public:
         if (fDpi != d) for (auto** f : {&fTitolo, &fTesto, &fTasto}) if (*f) { (*f)->Release(); *f = nullptr; }
         if (!fTitolo) {
             fTitolo = fin.formato(14.5f * d, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            fTesto = fin.formato(12 * d);
+            fTesto = fin.formato(12 * d, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);   // (due righe: in tutte le lingue la frase era tagliata)
             fTasto = fin.formato(12.5f * d, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER);
             fDpi = d;
         }
@@ -496,12 +497,18 @@ private:
     }
 
     // tasti: 0 a sinistra (Piu' tardi / Chiudi), 1 a destra (Scarica / Apri la pagina / Riavvia ora)
-    D2D1_RECT_F tasto(int i) const {
-        const float d = fin.dpi, W = (float)fin.W, H = (float)fin.H, l = 116 * d, a = 30 * d, m = 14 * d;
-        const float x1 = i == 1 ? W - m : W - m - l - 8 * d;
-        return {x1 - l, H - m - a, x1, H - m};
+    const wchar_t* nome(int i) const {
+        if (i == 0) return stato == ERRORE ? testi::t(L"Chiudi", L"Close") : testi::t(L"Più tardi", L"Later");
+        return stato == ERRORE ? testi::t(L"Apri la pagina", L"Open the page") : stato == FATTO ? testi::t(L"Riavvia ora", L"Restart now") : testi::t(L"Scarica", L"Download");
     }
-    int zona(float x, float y) const {
+    // (larghi almeno 116 punti, di piu' se il testo non ci sta: "Uruchom ponownie teraz")
+    D2D1_RECT_F tasto(int i) {
+        const float d = fin.dpi, W = (float)fin.W, H = (float)fin.H, a = 30 * d, m = 14 * d;
+        auto largo = [&](int j) { return std::clamp(fin.larghezza(nome(j), fTasto) + 28 * d, 116 * d, 172 * d); };
+        const float x1 = i == 1 ? W - m : W - m - largo(1) - 8 * d;
+        return {x1 - largo(i), H - m - a, x1, H - m};
+    }
+    int zona(float x, float y) {
         if (stato == SCARICA || kStato < 1) return -1;
         for (int i = 0; i < 2; i++) { const D2D1_RECT_F t = tasto(i); if (x >= t.left && x < t.right && y >= t.top && y < t.bottom) return i; }
         return -1;
@@ -523,7 +530,7 @@ private:
         else if (stato == FATTO) sotto = testi::t(L"Installata: parte al prossimo avvio di FluidWin.", L"Installed: it starts the next time FluidWin starts.");
         else sotto = perche;
         D2D1_COLOR_F cs = stato == ERRORE ? D2D1::ColorF(0.95f, 0.35f, 0.3f, 1) : tenue; cs.a *= ks;
-        fin.testo(sotto, fTesto, {m, 38 * d + sale, W - m, 58 * d + sale}, cs);
+        fin.testo(sotto, fTesto, {m, 40 * d + sale, W - m, 76 * d + sale}, cs);
         if (stato == SCARICA) {   // barra: compare allargandosi dal centro, poi si riempie
             const float cx = W / 2, mezza = (W / 2 - m) * (0.6f + 0.4f * ks);
             const D2D1_RECT_F b = {cx - mezza, 76 * d, cx + mezza, 82 * d};
@@ -535,9 +542,6 @@ private:
                 fin.rt->FillRoundedRectangle({{b.left, b.top, b.left + std::max(6 * d, pieno), b.bottom}, 3 * d, 3 * d}, fin.pen);
             }
         } else {
-            const wchar_t* nomi[2] = {stato == ERRORE ? testi::t(L"Chiudi", L"Close") : testi::t(L"Più tardi", L"Later"),
-                                      stato == ERRORE ? testi::t(L"Apri la pagina", L"Open the page")
-                                      : stato == FATTO ? testi::t(L"Riavvia ora", L"Restart now") : testi::t(L"Scarica", L"Download")};
             for (int i = 0; i < 2; i++) {
                 D2D1_RECT_F r = tasto(i);
                 r.top += sale; r.bottom += sale;
@@ -549,7 +553,7 @@ private:
                 const float rr = (r.bottom - r.top) / 2;
                 fin.rt->FillRoundedRectangle({r, rr, rr}, fin.pen);
                 D2D1_COLOR_F ct = i == 1 ? D2D1::ColorF(1, 1, 1, 1) : ink; ct.a *= ks;
-                fin.testo(nomi[i], fTasto, r, ct);
+                fin.testo(nome(i), fTasto, r, ct);
             }
         }
         fin.finisci();

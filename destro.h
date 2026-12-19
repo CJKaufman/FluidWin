@@ -135,29 +135,29 @@ inline std::wstring pulito(const std::wstring& testo) {
 }
 
 // Testi delle voci di Windows 11 nelle lingue di FluidWin (it, en, es, fr, de, pt del Brasile e del Portogallo, tr,
-// ar), gia' minuscoli: servono dove la voce non ha un verbo inglese (lo sfondo di desktop e cartelle non ne ha
+// ar, pl), gia' minuscoli: servono dove la voce non ha un verbo inglese (lo sfondo di desktop e cartelle non ne ha
 // nessuno, provato con sviluppo\prove\prova_sottomenu.cpp; i sottomenu nemmeno). Prima solo italiano e inglese: con
 // Windows in un'altra lingua Visualizza, Ordina per, Nuovo, Incolla... finivano tutte sotto "Altre opzioni" (revisione
 // di Gemini 2.1b, audit B-02). Un testo che non corrisponde lascia la voce dov'era prima, sotto la freccia
 inline bool uguale(const std::wstring& t, std::initializer_list<const wchar_t*> l) { for (auto x : l) if (t == x) return true; return false; }
 inline bool iniziaCon(const std::wstring& t, std::initializer_list<const wchar_t*> l) { for (auto x : l) if (t.rfind(x, 0) == 0) return true; return false; }
-#define FW_TAGLIA     L"taglia", L"cut", L"cortar", L"couper", L"ausschneiden", L"recortar", L"kes", L"قص"
-#define FW_COPIA      L"copia", L"copy", L"copiar", L"copier", L"kopieren", L"kopyala", L"نسخ"
-#define FW_INCOLLA    L"incolla", L"paste", L"pegar", L"coller", L"einfügen", L"colar", L"yapıştır", L"لصق"
-#define FW_RINOMINA   L"rinomina", L"rename", L"cambiar nombre", L"renommer", L"umbenennen", L"renomear", L"mudar o nome", L"yeniden adlandır", L"إعادة تسمية"
-#define FW_CONDIVIDI  L"condividi", L"share", L"compartir", L"partager", L"teilen", L"compartilhar", L"partilhar", L"paylaş", L"مشاركة"
-#define FW_ELIMINA    L"elimina", L"delete", L"eliminar", L"supprimer", L"löschen", L"excluir", L"sil", L"حذف"
-#define FW_PROPRIETA  L"proprietà", L"properties", L"propiedades", L"propriétés", L"eigenschaften", L"propriedades", L"özellikler", L"خصائص"
-#define FW_VISTA      L"visualizza", L"view", L"ver", L"affichage", L"ansicht", L"exibir", L"görünüm", L"عرض"
-#define FW_ORDINA     L"ordina per", L"sort by", L"ordenar por", L"trier par", L"sortieren nach", L"classificar por", L"sıralama ölçütü", L"فرز حسب"
-#define FW_GRUPPI     L"raggruppa per", L"group by", L"agrupar por", L"regrouper par", L"gruppieren nach", L"gruplama ölçütü", L"gruplandırma ölçütü", L"تجميع حسب"
-#define FW_AGGIORNA   L"aggiorna", L"refresh", L"actualizar", L"actualiser", L"aktualisieren", L"atualizar", L"yenile", L"تحديث"
-#define FW_NUOVO      L"nuovo", L"new", L"nuevo", L"nouveau", L"neu", L"novo", L"yeni", L"جديد"
-#define FW_ANNULLA    L"annulla", L"ripeti", L"undo", L"redo", L"deshacer", L"rehacer", L"annuler", L"rétablir", L"rückgängig", L"wiederholen", L"desfazer", L"refazer", L"anular", L"geri al", L"yinele", L"تراجع"
-#define FW_SCHERMO    L"impostazioni schermo", L"display settings", L"configuración de pantalla", L"paramètres d’affichage", L"paramètres d'affichage", L"anzeigeeinstellungen", L"configurações de exibição", L"definições de ecrã", L"görüntü ayarları", L"إعدادات العرض"
-#define FW_PERSONAL   L"personalizza", L"personalize", L"personalizar", L"personnaliser", L"anpassen", L"kişiselleştir", L"تخصيص"
-#define FW_APRI_CON   L"apri con", L"open with", L"abrir con", L"ouvrir avec", L"öffnen mit", L"abrir com", L"birlikte aç", L"فتح باستخدام"
-#define FW_TERMINALE  L"apri nel terminale", L"open in terminal", L"abrir en terminal", L"ouvrir dans le terminal", L"in terminal öffnen", L"abrir no terminal", L"terminalde aç"
+#define FW_TAGLIA     L"taglia", L"cut", L"cortar", L"couper", L"ausschneiden", L"recortar", L"kes", L"قص", L"wytnij"
+#define FW_COPIA      L"copia", L"copy", L"copiar", L"copier", L"kopieren", L"kopyala", L"نسخ", L"kopiuj"
+#define FW_INCOLLA    L"incolla", L"paste", L"pegar", L"coller", L"einfügen", L"colar", L"yapıştır", L"لصق", L"wklej"
+#define FW_RINOMINA   L"rinomina", L"rename", L"cambiar nombre", L"renommer", L"umbenennen", L"renomear", L"mudar o nome", L"yeniden adlandır", L"إعادة تسمية", L"zmień nazwę"
+#define FW_CONDIVIDI  L"condividi", L"share", L"compartir", L"partager", L"teilen", L"compartilhar", L"partilhar", L"paylaş", L"مشاركة", L"udostępnij"
+#define FW_ELIMINA    L"elimina", L"delete", L"eliminar", L"supprimer", L"löschen", L"excluir", L"sil", L"حذف", L"usuń"
+#define FW_PROPRIETA  L"proprietà", L"properties", L"propiedades", L"propriétés", L"eigenschaften", L"propriedades", L"özellikler", L"خصائص", L"właściwości"
+#define FW_VISTA      L"visualizza", L"view", L"ver", L"affichage", L"ansicht", L"exibir", L"görünüm", L"عرض", L"widok"
+#define FW_ORDINA     L"ordina per", L"sort by", L"ordenar por", L"trier par", L"sortieren nach", L"classificar por", L"sıralama ölçütü", L"فرز حسب", L"sortuj według"
+#define FW_GRUPPI     L"raggruppa per", L"group by", L"agrupar por", L"regrouper par", L"gruppieren nach", L"gruplama ölçütü", L"gruplandırma ölçütü", L"تجميع حسب", L"grupuj według"
+#define FW_AGGIORNA   L"aggiorna", L"refresh", L"actualizar", L"actualiser", L"aktualisieren", L"atualizar", L"yenile", L"تحديث", L"odśwież"
+#define FW_NUOVO      L"nuovo", L"new", L"nuevo", L"nouveau", L"neu", L"novo", L"yeni", L"جديد", L"nowy"
+#define FW_ANNULLA    L"annulla", L"ripeti", L"undo", L"redo", L"deshacer", L"rehacer", L"annuler", L"rétablir", L"rückgängig", L"wiederholen", L"desfazer", L"refazer", L"anular", L"geri al", L"yinele", L"تراجع", L"cofnij", L"ponów"
+#define FW_SCHERMO    L"impostazioni schermo", L"display settings", L"configuración de pantalla", L"paramètres d’affichage", L"paramètres d'affichage", L"anzeigeeinstellungen", L"configurações de exibição", L"definições de ecrã", L"görüntü ayarları", L"إعدادات العرض", L"ustawienia ekranu", L"ustawienia wyświetlania"
+#define FW_PERSONAL   L"personalizza", L"personalize", L"personalizar", L"personnaliser", L"anpassen", L"kişiselleştir", L"تخصيص", L"personalizuj"
+#define FW_APRI_CON   L"apri con", L"open with", L"abrir con", L"ouvrir avec", L"öffnen mit", L"abrir com", L"birlikte aç", L"فتح باستخدام", L"otwórz za pomocą"
+#define FW_TERMINALE  L"apri nel terminale", L"open in terminal", L"abrir en terminal", L"ouvrir dans le terminal", L"in terminal öffnen", L"abrir no terminal", L"terminalde aç", L"otwórz w terminalu"
 
 // pulsante della riga in cima (Taglia, Copia, Incolla, Rinomina, Condividi, Elimina), 0 se non lo e'
 inline int pulsante(const std::wstring& verbo, const std::wstring& testo) {
