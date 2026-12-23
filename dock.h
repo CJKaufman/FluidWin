@@ -79,6 +79,7 @@
 #include "logitech.h"
 #include "attackshark.h"
 #include "github.h"
+#include "discord.h"
 #include "widget_plugin.h"
 #include <ole2.h>
 #include <commdlg.h>
@@ -127,12 +128,13 @@ static const wchar_t* const AVVIO_AI = L"*ai";                 // monitor AI (tr
 static const wchar_t* const AVVIO_LOGI = L"*logitech";         // widget Logitech G HUB (tra monitor AI e centro di controllo)
 static constexpr const wchar_t* AVVIO_ASHARK = L"*attackshark"; // widget Attack Shark (tra Logitech e centro di controllo)
 static constexpr const wchar_t* AVVIO_GITHUB = L"*github";      // widget GitHub Pulse (tra Attack Shark e centro di controllo)
+static constexpr const wchar_t* AVVIO_DISCORD = L"*discord";    // widget Discord: menzioni e messaggi diretti (dopo GitHub)
 static const wchar_t* const AVVIO_WPLUGIN_PREF = L"*wplugin:";
 static bool eWPlugin(const std::wstring& a) { return a.rfind(AVVIO_WPLUGIN_PREF, 0) == 0; }
 static std::wstring idWPlugin(const std::wstring& a) { return eWPlugin(a) ? a.substr(wcslen(AVVIO_WPLUGIN_PREF)) : std::wstring(); }
-static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || eWPlugin(a); }
+static bool eWidgetDock(const std::wstring& a) { return a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || a == AVVIO_DISCORD || eWPlugin(a); }
 // voci di fondo, sempre in quest'ordine dopo le app aperte, con un separatore prima
-static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || ePilaPers(a) || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || eWPlugin(a) || a == AVVIO_CONTROLLO; }
+static bool voceDiFondo(const std::wstring& a) { return a == AVVIO_PILA || ePilaPers(a) || a == AVVIO_CESTINO || a == AVVIO_AI || a == AVVIO_LOGI || a == AVVIO_ASHARK || a == AVVIO_GITHUB || a == AVVIO_DISCORD || eWPlugin(a) || a == AVVIO_CONTROLLO; }
 
 static std::wstring cartellaDownload() {
     PWSTR p = nullptr; std::wstring r;
@@ -596,6 +598,7 @@ public:
         if (mostraLogi) logiMon.avvia(icone, WM_LOGI_AGGIORNATO);
         if (mostraAShark) aSharkMon.avvia(icone, WM_ASHARK_AGGIORNATO);
         if (mostraGitHub) ghMon.avvia(icone, WM_GITHUB_AGGIORNATO);
+        if (mostraDiscord) dcMon.avvia(icone, WM_DISCORD_AGGIORNATO);
         wplugMon.avvia(icone, WM_WPLUGIN_AGGIORNATO);
         return true;
     }
@@ -615,7 +618,8 @@ public:
         const bool f = aSharkMon.ferma(ms);
         const bool h = ghMon.ferma(ms);
         const bool g = wplugMon.ferma(ms);
-        return a && b && c && d && e && f && g && h;
+        const bool i = dcMon.ferma(ms);
+        return a && b && c && d && e && f && g && h && i;
     }
     // all'uscita: il thread di Wi-Fi, Bluetooth e luminosita' finisce la richiesta in corso invece di essere troncato
     // da ExitProcess a meta' (audit 1.5.0, B-06). False: non e' finito in tempo (gli handle restano validi)
@@ -632,6 +636,7 @@ public:
         logiMon.ferma();
         aSharkMon.ferma();
         ghMon.ferma();
+        dcMon.ferma();
         logoControllo.Reset();
         rilasciaGeometrieSimboli();
         sfondoDock.chiudi();
@@ -936,6 +941,7 @@ public:
         sincronizzaLogi();
         sincronizzaAShark();
         sincronizzaGitHub();
+        sincronizzaDiscord();
         sincronizzaWPlugin();
         // poco dopo l'avvio si preparano icone ed elenco delle app dello Store: il primo pannello si apre subito
         if (conteggioTimer == 6) leggiAppSfondo();
@@ -1247,6 +1253,24 @@ public:
         if (attivo) aggiornaApp();
         dirty = true;
     }
+    void impostaDiscord(bool si) {
+        if (si == mostraDiscord) return;
+        mostraDiscord = si;
+        if (!si) {
+            if (pannelloTipo == P_DISCORD) chiudiPannello();
+            dcMon.ferma();
+            dcMon.dimentica();
+            sincronizzaDiscord();
+        } else if (icone) {
+            dcMon.avvia(icone, WM_DISCORD_AGGIORNATO);
+        }
+        appDaAggiornare = true;
+        if (attivo) aggiornaApp();
+        dirty = true;
+    }
+    // le notifiche lette dal banner, quando e' acceso (vedi discord::Monitor)
+    void discordDalBanner(bool acceso) { dcMon.leggeIlBanner(acceso); }
+    void notificheDalBanner(const std::vector<notifiche::Notifica>& lista) { if (mostraDiscord) dcMon.alimenta(lista); }
     void impostaGitHubIntervallo(int sec) {
         ghMon.impostaIntervalloSec(sec);
     }
@@ -1830,6 +1854,7 @@ private:
     bool mostraLogi = false;
     bool mostraAShark = false;
     bool mostraGitHub = false;
+    bool mostraDiscord = false;
     double presenzaOraDock = 0, velocitaOraDock = 0;
     // Testa del dock (1.3.0, notch a scomparsa): all'inizio del dock, speculare a ora e data in fondo, una capsula con la
     // musica (copertina e barrette), il timer in corso (anello e tempo che resta) e i segni di "Tieni sveglio" e "Non
@@ -2848,6 +2873,7 @@ private:
             if (mostraLogi) { Voce c; c.fissata = true; c.avvio = AVVIO_LOGI; c.nome = L"Logitech"; widgets.push_back(std::move(c)); }
             if (mostraAShark) { Voce c; c.fissata = true; c.avvio = AVVIO_ASHARK; c.nome = L"Attack Shark"; widgets.push_back(std::move(c)); }
             if (mostraGitHub) { Voce c; c.fissata = true; c.avvio = AVVIO_GITHUB; c.nome = L"GitHub"; widgets.push_back(std::move(c)); }
+            if (mostraDiscord) { Voce c; c.fissata = true; c.avvio = AVVIO_DISCORD; c.nome = L"Discord"; widgets.push_back(std::move(c)); }
             for (const auto& w : wplugStato.widgets) {
                 if (!w.abilitato) continue;
                 Voce c; c.fissata = true; c.avvio = AVVIO_WPLUGIN_PREF + w.id; c.nome = w.nome;
@@ -2881,7 +2907,7 @@ private:
                     break;
                 }
             }
-            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && v.avvio != AVVIO_ASHARK && v.avvio != AVVIO_GITHUB && !eWPlugin(v.avvio)) {
+            if (!v.icona && v.avvio != AVVIO_LAUNCHER && v.avvio != AVVIO_GIOCHI && v.avvio != AVVIO_CONTROLLO && v.avvio != AVVIO_CESTINO && v.avvio != AVVIO_AI && v.avvio != AVVIO_LOGI && v.avvio != AVVIO_ASHARK && v.avvio != AVVIO_GITHUB && v.avvio != AVVIO_DISCORD && !eWPlugin(v.avvio)) {
                 // all'avvio subito (non c'e' ancora niente da animare); poi dal thread delle icone, senza fermare il dock
                 if (primaVolta) v.icona = caricaIcona(sorgenteIcona(v));
                 else chiediIcona(sorgenteIcona(v), 256);
@@ -3202,8 +3228,8 @@ private:
         if (!nuovo || paginaImpostazioni || rDialogo || nessunaScheda() || pChiusura || adesso() - pT0 < 0.15) return;
         POINT pt; GetCursorPos(&pt);
         RECT rp{}; if (pannello && GetWindowRect(pannello, &rp) && PtInRect(&rp, pt)) return;
-        const RECT is = rettIsolaSchermo(), ia = rettAISchermo(), il = rettLogiSchermo(), ias = rettASharkSchermo(), ig = rettGitHubSchermo();
-        if (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || suIconaWPluginSchermo(pt)) return;   // l'icona del centro, AI, Logitech, Attack Shark, GitHub o widget: decide il suo clic
+        const RECT is = rettIsolaSchermo(), ia = rettAISchermo(), il = rettLogiSchermo(), ias = rettASharkSchermo(), ig = rettGitHubSchermo(), id = rettDiscordSchermo();
+        if (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || PtInRect(&id, pt) || suIconaWPluginSchermo(pt)) return;   // l'icona del centro, AI, Logitech, Attack Shark, GitHub, Discord o widget: decide il suo clic
         // l'icona del centro e la data in fondo al dock, con la stessa misura del clic del dock (iconaInPunto: mezzo
         // spazio per lato e qualche pixel in piu'; oraInPunto): decide il loro clic, che chiude il pannello. Prima qui
         // contava solo l'icona stretta e la data per niente: un clic sulla data (o sul bordo dell'icona) a pannello
@@ -3827,6 +3853,7 @@ private:
                     if (ciCorso > 0 || ciFall > 0) movimento = true;
                 }
             }
+            else if (v.avvio == AVVIO_DISCORD) disegnaIconaDiscord(r, alfa);
             else if (eWPlugin(v.avvio)) {
                 if (const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio))) {
                     disegnaIconaWPlugin(r, alfa, scuro, *pw);
@@ -3864,9 +3891,10 @@ private:
             const bool aSharkAttivo = v.avvio == AVVIO_ASHARK && schedaAperta(P_ASHARK);
             const bool wplugAttivo = eWPlugin(v.avvio) && schedaAperta(P_WPLUGIN) && wplugIdAperto == idWPlugin(v.avvio);
             const bool ghAttivo = v.avvio == AVVIO_GITHUB && schedaAperta(P_GITHUB);
+            const bool dcAttivo = v.avvio == AVVIO_DISCORD && schedaAperta(P_DISCORD);
             const bool ctrlAttivo = v.avvio == AVVIO_CONTROLLO &&
                 pannelloTipo != P_NESSUNO && !pChiusura && !ePannelloWidget(pannelloTipo);
-            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || ghAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
+            if (!v.finestre.empty() || ctrlAttivo || aiAttivo || logiAttivo || aSharkAttivo || wplugAttivo || ghAttivo || dcAttivo || (v.avvio == AVVIO_LAUNCHER && lAperto && !lChiusura && !lModoGiochi) || (v.avvio == AVVIO_GIOCHI && lAperto && !lChiusura && lModoGiochi)) {
                 pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.85f * sc) : D2D1::ColorF(0, 0, 0, 0.62f * sc));
                 const int linee = (int)std::clamp<size_t>(v.finestre.size(), 1, 3);
                 const float lung = (linee == 1 ? 12.0f : 7.0f) * dpi, spazio = 3.0f * dpi, alto = 2.4f * dpi;
@@ -4036,6 +4064,13 @@ private:
                     etichettaTesto = base + testi::t(L" \u00b7 Errore rete", L" \u00b7 Network error");
                 } else {
                     etichettaTesto = base;
+                }
+            } else if (v.avvio == AVVIO_DISCORD) {
+                etichettaTesto = L"Discord";   // (solo il numero: niente testi dei messaggi fuori dal pannello)
+                if (dcStato.nonLette > 0) {
+                    wchar_t b[64];
+                    swprintf(b, 64, testi::t(L"%ls \u00b7 %d da leggere", L"%ls \u00b7 %d unread"), L"Discord", dcStato.nonLette);
+                    etichettaTesto = b;
                 }
             } else if (eWPlugin(v.avvio)) {
                 const wplugin::Widget* pw = trovaWPlugin(idWPlugin(v.avvio));
@@ -4631,7 +4666,7 @@ private:
             if (GetDateFormatEx(loc, 0, &st, testi::t(L"dddd d MMMM", L"dddd, MMMM d"), b, 96, nullptr)) { testoNotch = b; if (!testoNotch.empty()) testoNotch[0] = (wchar_t)towupper(testoNotch[0]); }
             notch.testi(testoOra, testoNotch);   // il notch mostra ora e data
             if (oraNelDock || presenzaOraDock > 0) dirty = true;
-            if (pannelloTipo == P_NOTIFICHE) pDirty = true;
+            if (pannelloTipo == P_NOTIFICHE || pannelloTipo == P_DISCORD) pDirty = true;   // ("5 min fa")
         }
         if (tutto) {
             leggiVolume();
@@ -4717,10 +4752,10 @@ private:
     }
 
     // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
-    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB, P_MENUX, P_ESEGUI };
+    enum { P_NESSUNO, P_SFONDO, P_CONTROLLO, P_NOTIFICHE, P_WIDGET, P_MIXER, P_APPUNTI, P_WIFI, P_AI, P_LOGI, P_ASHARK, P_WPLUGIN, P_GITHUB, P_MENUX, P_ESEGUI, P_DISCORD };
     int ghTabDefault = 0;   // (scheda iniziale del futuro pannello GitHub: per ora il clic apre il sito)
     static constexpr bool ePannelloWidget(int tipo) {
-        return tipo == P_AI || tipo == P_LOGI || tipo == P_ASHARK || tipo == P_WPLUGIN || tipo == P_GITHUB;
+        return tipo == P_AI || tipo == P_LOGI || tipo == P_ASHARK || tipo == P_WPLUGIN || tipo == P_GITHUB || tipo == P_DISCORD;
     }
     static constexpr bool ePannelloDock(int tipo) {
         return tipo == P_CONTROLLO || tipo == P_MENUX || tipo == P_ESEGUI || ePannelloWidget(tipo);
@@ -4730,6 +4765,7 @@ private:
     static const UINT WM_WPLUGIN_AGGIORNATO = WM_APP + 53;
     static const UINT WM_ASHARK_AGGIORNATO = WM_APP + 56;
     static const UINT WM_GITHUB_AGGIORNATO = WM_APP + 57;
+    static const UINT WM_DISCORD_AGGIORNATO = WM_APP + 58;
     ai::Monitor aiMon;
     ai::Riepilogo aiStato;
     uint64_t aiVer = 0;
@@ -4777,6 +4813,15 @@ private:
             if (t.richiedeReview) reviewPendenti++;
         }
     }
+    discord::Monitor dcMon;
+    discord::Riepilogo dcStato;
+    uint64_t dcVer = 0;
+    float dcScroll = 0;
+    float dcScrollMax = 0;
+    void sincronizzaDiscord();
+    float altezzaDiscord() const;
+    void disegnaDiscord(bool scuro, D2D1_COLOR_F ink);
+    bool apriDiscord(std::wstring aumid, std::wstring nome);
     wplugin::Monitor wplugMon;
     wplugin::Riepilogo wplugStato;
     uint64_t wplugVer = 0;
@@ -4845,6 +4890,7 @@ private:
                   A_AI_AGENTE, A_AI_PULISCI, A_AI_HOOK_MENU, A_AI_NUOVA_CHAT,
                   A_LOGI_AGGIORNA, A_LOGI_GHUB,
                   A_ASHARK_AGGIORNA, A_ASHARK_APP, A_ASHARK_KB,
+                  A_DISCORD_VOCE, A_DISCORD_APRI, A_DISCORD_PERMESSO,
                   A_WPLUGIN_TOGGLE, A_WPLUGIN_ITEM, A_WPLUGIN_FOOTER, A_MENUX,
                   A_ESEGUI_RIGA, A_ESEGUI_AVVIA, A_ESEGUI_ADMIN, A_ESEGUI_SFOGLIA };
 
@@ -5115,6 +5161,7 @@ private:
             githubConteggi(ciCorso, ciFall, nonLette, rev);
             return nonLette + rev;
         }
+        if (v.avvio == AVVIO_DISCORD) return dcStato.nonLette;
         if (numeriNotifiche.empty() || v.avvio.empty() || v.avvio[0] == L'*') return 0;
         const std::wstring a = minuscolo(v.aumid);
         int n = 0;
@@ -5712,12 +5759,14 @@ public:
     D2D1_RECT_F rettLogi() const;
     D2D1_RECT_F rettAShark() const;
     D2D1_RECT_F rettGitHub() const;
+    D2D1_RECT_F rettDiscord() const;
     D2D1_RECT_F rettWPlugin(const std::wstring& id) const;
     RECT rettIsolaSchermo() const;
     RECT rettAISchermo() const;
     RECT rettLogiSchermo() const;
     RECT rettASharkSchermo() const;
     RECT rettGitHubSchermo() const;
+    RECT rettDiscordSchermo() const;
     RECT rettWPluginSchermo(const std::wstring& id) const;
     bool suIconaWPluginSchermo(POINT pt) const;
     bool isolaVisibile() const;
@@ -6320,6 +6369,51 @@ private:
         if (gFin) gFin->Release();
     }
 
+    void disegnaIconaDiscord(const D2D1_RECT_F& r, float alfa) {
+        const float d = r.right - r.left;
+        const D2D1_COLOR_F blu = D2D1::ColorF(0.345f, 0.396f, 0.949f, alfa);   // #5865F2
+        pennello->SetColor(blu);
+        dc->FillRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello);
+        pennello->SetColor(D2D1::ColorF(0, 0, 0, 0.08f * alfa));
+        dc->DrawRoundedRectangle({r, d * 0.24f, d * 0.24f}, pennello, 1.0f);
+        if (d <= 8.0f) return;
+        // il segno su una griglia di 24 x 24, simmetrico rispetto a x = 12
+        const float u = d * 0.60f / 24.0f, ox = (r.left + r.right) / 2 - 12 * u, oy = (r.top + r.bottom) / 2 - 12 * u;
+        auto p = [&](float x, float y) { return D2D1_POINT_2F{ox + x * u, oy + y * u}; };
+        ID2D1PathGeometry* g = nullptr;
+        ID2D1GeometrySink* s = nullptr;
+        if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
+            auto curva = [&](D2D1_POINT_2F a, D2D1_POINT_2F b, D2D1_POINT_2F c) { s->AddBezier(D2D1::BezierSegment(a, b, c)); };
+            s->BeginFigure(p(20.32f, 4.37f), D2D1_FIGURE_BEGIN_FILLED);
+            curva(p(18.79f, 3.67f), p(17.15f, 3.15f), p(15.43f, 2.85f));
+            s->AddLine(p(14.75f, 4.14f));
+            curva(p(12.90f, 3.87f), p(11.07f, 3.87f), p(9.25f, 4.14f));
+            s->AddLine(p(8.57f, 2.85f));
+            curva(p(6.85f, 3.15f), p(5.21f, 3.67f), p(3.68f, 4.37f));
+            curva(p(0.53f, 9.05f), p(-0.32f, 13.58f), p(0.10f, 18.06f));
+            curva(p(2.15f, 19.57f), p(4.14f, 20.54f), p(6.12f, 21.14f));
+            curva(p(6.58f, 20.51f), p(7.00f, 19.85f), p(7.35f, 19.15f));
+            curva(p(6.70f, 18.85f), p(6.04f, 18.60f), p(5.45f, 18.20f));
+            s->AddLine(p(5.89f, 17.84f));
+            curva(p(9.80f, 19.66f), p(14.20f, 19.66f), p(18.11f, 17.84f));
+            s->AddLine(p(18.55f, 18.20f));
+            curva(p(17.96f, 18.60f), p(17.30f, 18.85f), p(16.65f, 19.15f));
+            curva(p(17.00f, 19.85f), p(17.42f, 20.51f), p(17.88f, 21.14f));
+            curva(p(19.86f, 20.54f), p(21.85f, 19.57f), p(23.90f, 18.06f));
+            curva(p(24.40f, 12.88f), p(23.06f, 8.38f), p(20.32f, 4.37f));
+            s->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(s->Close())) {
+                pennello->SetColor(D2D1::ColorF(1, 1, 1, alfa));
+                dc->FillGeometry(g, pennello);
+                pennello->SetColor(blu);
+                dc->FillEllipse({p(8.02f, 12.91f), 2.16f * u, 2.42f * u}, pennello);
+                dc->FillEllipse({p(15.98f, 12.91f), 2.16f * u, 2.42f * u}, pennello);
+            }
+        }
+        if (s) s->Release();
+        if (g) g->Release();
+    }
+
     void disegnaIconaGitHub(const D2D1_RECT_F& r, float alfa, bool scuro) {
         const float d = r.right - r.left;
         pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.16f * alfa) : D2D1::ColorF(1, 1, 1, 0.82f * alfa));
@@ -6837,6 +6931,7 @@ private:
         if (v.avvio == AVVIO_LOGI) { apriCentro(P_LOGI); return; }
         if (v.avvio == AVVIO_ASHARK) { apriAShark(); return; }
         if (v.avvio == AVVIO_GITHUB) { ShellExecuteW(nullptr, L"open", L"https://github.com", nullptr, nullptr, SW_SHOWNORMAL); return; }
+        if (v.avvio == AVVIO_DISCORD) { apriCentro(P_DISCORD); return; }
         if (eWPlugin(v.avvio)) { apriWPlugin(idWPlugin(v.avvio)); return; }
         if (v.avvio == AVVIO_PILA || ePilaPers(v.avvio)) { apriPila(v); return; }
         if (v.avvio == AVVIO_CESTINO) { ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL); return; }
@@ -7098,7 +7193,7 @@ private:
         const bool libero = premuta < 0 && !trascinando && menu::aperti == 0 && !lAperto && nessunaScheda() && attivo;
         const int s = (mouseDentro && mouseSulDock && libero) ? sopra : -1;
         const bool conFinestre = s >= 0 && s < (int)voci.size() && !voci[s].uscente && !voci[s].finestre.empty() && !anteprimaPropriaASchermoIntero(s) &&
-                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_ASHARK && voci[s].avvio != AVVIO_GITHUB && !eWPlugin(voci[s].avvio);
+                                 voci[s].avvio != AVVIO_LAUNCHER && voci[s].avvio != AVVIO_GIOCHI && voci[s].avvio != AVVIO_CONTROLLO && voci[s].avvio != AVVIO_AI && voci[s].avvio != AVVIO_LOGI && voci[s].avvio != AVVIO_ASHARK && voci[s].avvio != AVVIO_GITHUB && voci[s].avvio != AVVIO_DISCORD && !eWPlugin(voci[s].avvio);
         if (s != antCandidata) { antCandidata = s; antSopraT = ora; }
         // Una finestra si sta animando (ripristino col clic: il mouse e' gia' sull'icona): il mezzo secondo riparte da
         // quando ha finito. Prima le anteprime si aprivano durante il volo e lo fermavano per 32-49 ms
@@ -7422,6 +7517,21 @@ private:
             else if (s == 2) ghMon.aggiornaOra();
             return;
         }
+        if (v.avvio == AVVIO_DISCORD) {
+            std::vector<menu::Voce> vv = {
+                menu::titolo(L"Discord"),
+                menu::voce(testi::t(L"Mostra i messaggi recenti", L"Show recent messages"), 1),
+                menu::voce(testi::t(L"Svuota l'elenco", L"Clear list"), 2),
+                menu::separatore(),
+                menu::voce(testi::t(L"Apri Discord", L"Open Discord"), 3),
+            };
+            SetForegroundWindow(icone);
+            const int s = (int)menu::mostra(vv, puntoMenu(pt), icone, lato == 0);
+            if (s == 1) { if (pannelloTipo != P_DISCORD || pChiusura) apriCentro(P_DISCORD); }
+            else if (s == 2) dcMon.svuota();
+            else if (s == 3) apriDiscord(L"", L"");
+            return;
+        }
         if (eWPlugin(v.avvio)) {
             const std::wstring id = idWPlugin(v.avvio);
             const std::wstring nome = v.nome;
@@ -7739,6 +7849,7 @@ private:
             case WM_LOGI_AGGIORNATO: d->sincronizzaLogi(); return 0;
             case WM_ASHARK_AGGIORNATO: d->sincronizzaAShark(); return 0;
             case WM_GITHUB_AGGIORNATO: d->sincronizzaGitHub(); return 0;
+            case WM_DISCORD_AGGIORNATO: d->sincronizzaDiscord(); return 0;
             case WM_WPLUGIN_AGGIORNATO: d->sincronizzaWPlugin(); return 0;
             case WM_APPBAR: if (w == ABN_POSCHANGED && d->appbarOk) d->aggiornaAppbar(); return 0;   // un'altra appbar si e' spostata
             case WM_LAVORO_FATTO: { if (!consegna::riprendi(h, m, (const void*)l)) return 0; Sottofondo* s = (Sottofondo*)l; s->applica(); delete s; return 0; }

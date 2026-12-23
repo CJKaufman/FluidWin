@@ -82,6 +82,7 @@ struct Valori {
     int githubTab = 0;            // scheda predefinita GitHub (0=Triage, 1=Actions, 2=Inbox, 3=Pulse)
     int githubIntervallo = 90;    // intervallo aggiornamento GitHub in secondi
     bool githubAnim = true;       // animazioni ambientali sull'icona GitHub
+    bool dockDiscord = false;     // widget Discord nel dock (menzioni e messaggi diretti dalle notifiche)
     bool aggiornamenti = true;    // all'avvio chiede a GitHub se c'e' una versione nuova (aggiorna.h)
     bool affianca = true;         // affiancamento di FluidWin al posto dello Snap di Windows (affianca.h)
     int lingua = 0;               // lingua dell'interfaccia (testi::Lingua, 0..N_LINGUE-1)
@@ -201,6 +202,7 @@ inline void carica() {
     v.githubTab = std::clamp((int)leggiDword(L"GitHubTab", 0), 0, 3);
     v.githubIntervallo = std::clamp((int)leggiDword(L"GitHubIntervallo", 90), 30, 3600);
     v.githubAnim = leggiDword(L"GitHubAnim", 1) != 0;
+    v.dockDiscord = leggiDword(L"DockDiscord", 0) != 0;
     v.aggiornamenti = leggiDword(L"Aggiornamenti", 1);
     v.affianca = leggiDword(L"Affiancamento", 1);
     { const DWORD l = leggiDword(L"Lingua", (DWORD)testi::predefinita()); v.lingua = l < (DWORD)testi::N_LINGUE ? (int)l : testi::INGLESE; }
@@ -227,7 +229,7 @@ inline void salva() {
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"DockGitHub", v.dockGitHub); scriviDword(L"GitHubTab", (DWORD)v.githubTab); scriviDword(L"GitHubIntervallo", (DWORD)v.githubIntervallo); scriviDword(L"GitHubAnim", v.githubAnim); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"DockAI", v.dockAI); scriviDword(L"AINascondiCLI", v.aiNascondiCLI); scriviDword(L"DockLogi", v.dockLogi); scriviDword(L"LogiAnimCarica", v.logiAnimCarica); scriviDword(L"LogiGlowColore", v.logiGlowColore & 0xFFFFFFu); scriviDword(L"DockAShark", v.dockAShark); scriviDword(L"ASharkAnimCarica", v.aSharkAnimCarica); scriviDword(L"ASharkGlowColore", v.aSharkGlowColore & 0xFFFFFFu); scriviDword(L"DockGitHub", v.dockGitHub); scriviDword(L"GitHubTab", (DWORD)v.githubTab); scriviDword(L"GitHubIntervallo", (DWORD)v.githubIntervallo); scriviDword(L"GitHubAnim", v.githubAnim); scriviDword(L"DockDiscord", v.dockDiscord); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -633,6 +635,8 @@ private:
          L"Widget nel dock per batteria e stato dei dispositivi Attack Shark", L"Dock widget for Attack Shark wireless and wired gear status", &Valori::dockAShark, S_WIDGET},
         {L"GitHub", L"GitHub",
          L"Widget nel dock per PR, GitHub Actions, notifiche e Pulse", L"Dock widget for PRs, GitHub Actions, notifications and Pulse", &Valori::dockGitHub, S_WIDGET},
+        {L"Discord", L"Discord",
+         L"Widget nel dock con le ultime menzioni e i messaggi diretti", L"Dock widget with your latest mentions and direct messages", &Valori::dockDiscord, S_WIDGET},
         {L"Finestre di gelatina", L"Jelly windows",
          L"Le finestre si deformano mentre le trascini", L"Windows wobble while you drag them", &Valori::gelatina, S_ANIMAZIONI},
         {L"Finestre dal vivo", L"Live windows",

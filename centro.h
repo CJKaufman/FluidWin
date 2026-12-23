@@ -108,7 +108,7 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // spazio vero accanto all'icona del centro di controllo (schermi bassi, scala al 150%: 1080 px sono 720 punti):
     // nessuna vista lo supera. Il pannello sta dal lato interno del dock: sopra l'icona (dock in basso), sotto (in alto),
     // alla sua destra o alla sua sinistra (ai lati, col fondo all'altezza del fondo dell'icona)
-    const RECT ic = aSchermo(tipo == P_AI ? rettAI() : tipo == P_LOGI ? rettLogi() : tipo == P_ASHARK ? rettAShark() : tipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
+    const RECT ic = aSchermo(tipo == P_AI ? rettAI() : tipo == P_LOGI ? rettLogi() : tipo == P_ASHARK ? rettAShark() : tipo == P_DISCORD ? rettDiscord() : tipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
     const int stacco = (int)std::round(PAD + 10 * dpi);
     const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
     int y1 = ic.top - stacco;   // (bordo in basso del pannello; col dock in alto e' quello in alto)
@@ -217,6 +217,7 @@ inline auto Motore::preparaVista(int tipo) -> void {
     else if (tipo == P_AI) { aiStato = aiMon.copia(); aiVer = aiMon.versione.load(); aiLetto = true; aiScroll = 0; dirty = true; }
     else if (tipo == P_LOGI) { logiStato = logiMon.copia(); logiVer = logiMon.versione.load(); logiScroll = 0; logiMon.aggiornaOra(); dirty = true; }
     else if (tipo == P_ASHARK) { aSharkStato = aSharkMon.copia(); aSharkVer = aSharkMon.versione.load(); aSharkScroll = 0; aSharkMon.aggiornaOra(); dirty = true; }
+    else if (tipo == P_DISCORD) { dcMon.apri(); dcStato = dcMon.copia(); dcVer = dcMon.versione.load(); dcScroll = 0; dirty = true; }   // (letti: il numero sull'icona va via)
     else if (tipo == P_WPLUGIN) { wplugStato = wplugMon.copia(); wplugVer = wplugMon.versione.load(); wplugScroll = 0; dirty = true; }
     else if (tipo == P_MENUX) mxSel = 0;
     else if (tipo == P_ESEGUI) { rTesto.clear(); rErrore.clear(); rSel = -1; rStoria = esegui::storia(); rStoriaLargh = -1; filtraEsegui(); }
@@ -235,6 +236,7 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
     else if (tipo == P_AI) h = altezzaAI();
     else if (tipo == P_LOGI) h = altezzaLogi();
     else if (tipo == P_ASHARK) h = altezzaAShark();
+    else if (tipo == P_DISCORD) h = altezzaDiscord();
     else if (tipo == P_WPLUGIN) h = altezzaWPlugin();
     else if (tipo == P_MENUX) h = altezzaMenuX();   // (senza testata: non si arriva dal centro di controllo)
     else if (tipo == P_ESEGUI) h = altezzaEsegui();   // (senza testata: non si arriva dal centro di controllo)
@@ -522,7 +524,7 @@ inline auto Motore::posizionaPannello(double k) -> void {
     const double alfa = std::min(1.0, k * 2.2);
     {   // nasce piccolo accanto all'icona del centro di controllo nel dock e cresce (senza piegarsi), dal bordo verso il dock
         const float s = (float)(0.10 + 0.90 * k);
-        const RECT ic = aSchermo(pannelloTipo == P_AI ? rettAI() : pannelloTipo == P_LOGI ? rettLogi() : pannelloTipo == P_ASHARK ? rettAShark() : pannelloTipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
+        const RECT ic = aSchermo(pannelloTipo == P_AI ? rettAI() : pannelloTipo == P_LOGI ? rettLogi() : pannelloTipo == P_ASHARK ? rettAShark() : pannelloTipo == P_DISCORD ? rettDiscord() : pannelloTipo == P_WPLUGIN ? rettWPlugin(wplugIdAperto) : rettCentro());
         const float ax = std::clamp((ic.left + ic.right) / 2.0f - (float)r.left, 0.0f, pw), ay = std::clamp((ic.top + ic.bottom) / 2.0f - (float)r.top, 0.0f, ph);
         const D2D1_POINT_2F p = lato == 1 ? D2D1_POINT_2F{ax, 0} : lato == 2 ? D2D1_POINT_2F{0, ay} : lato == 3 ? D2D1_POINT_2F{pw, ay} : D2D1_POINT_2F{ax, ph};
         m = D2D1::Matrix3x2F::Scale(s, s, p);
@@ -742,6 +744,7 @@ inline auto Motore::disegnaVista(int tipo, float h, bool scuro, D2D1_COLOR_F ink
     else if (tipo == P_AI) disegnaAI(scuro, ink);
     else if (tipo == P_LOGI) disegnaLogi(scuro, ink);
     else if (tipo == P_ASHARK) disegnaAShark(scuro, ink);
+    else if (tipo == P_DISCORD) disegnaDiscord(scuro, ink);
     else if (tipo == P_WPLUGIN) disegnaWPlugin(scuro, ink);
     else {
         const float testa = std::round(TESTA * dpi);
@@ -2712,6 +2715,138 @@ inline auto Motore::disegnaAShark(bool scuro, D2D1_COLOR_F ink) -> void {
     chevronDestra(PW - m - 4 * dpi, (rPiede.top + rPiede.bottom) / 2);
 }
 
+// ---- Discord: menzioni e messaggi diretti dalle notifiche di Windows ----
+static constexpr float DC_TESTA = 56, DC_SCHEDA = 66, DC_PIEDE = 48;
+
+inline auto Motore::sincronizzaDiscord() -> void {
+    if (dcMon.versione.load(std::memory_order_relaxed) == dcVer) return;
+    const bool aperto = pannelloTipo == P_DISCORD && !pChiusura;
+    if (aperto) dcMon.segnaLette();   // arrivata sotto gli occhi: non si conta
+    dcVer = dcMon.versione.load();    // (prima della copia: un cambio in mezzo si riprende al giro dopo)
+    dcStato = dcMon.copia();
+    dirty = true;
+    if (aperto) {
+        const float nuova = altezzaVista(P_DISCORD);
+        if (nuova != PH) { PH = nuova; pAnimazione = true; }
+        pSopra = pPremuto = -1;
+        evidP.clear();
+        pDirty = true;
+    }
+}
+
+inline auto Motore::altezzaDiscord() const -> float {
+    const float corpo = dcStato.voci.empty() ? 76.0f : (float)dcStato.voci.size() * DC_SCHEDA + 6.0f;
+    return std::min(altezzaMassimaP(), std::round((DC_TESTA + corpo + DC_PIEDE) * dpi));
+}
+
+// Porta davanti Discord o lo avvia. Senza AUMID (nome vuoto) vale quello dell'ultima notifica, se c'e'
+inline auto Motore::apriDiscord(std::wstring aumid, std::wstring nome) -> bool {
+    if (aumid.empty() && nome.empty() && !dcStato.voci.empty()) { aumid = dcStato.voci[0].aumid; nome = dcStato.voci[0].app; }
+    if (nome.empty()) nome = L"Discord";
+    if (apriAppNotifica(aumid, nome)) return true;
+    const std::wstring exe = exeDiApp(aumid, nome);
+    if (!exe.empty() && (INT_PTR)ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32) return true;
+    return (INT_PTR)ShellExecuteW(nullptr, L"open", L"discord://", nullptr, nullptr, SW_SHOWNORMAL) > 32;
+}
+
+inline auto Motore::disegnaDiscord(bool scuro, D2D1_COLOR_F ink) -> void {
+    const float m = 16 * dpi;
+    const float rp = std::max(6.0f, raggio::vetro() - 10.0f) * dpi;
+    const D2D1_COLOR_F tenue = {ink.r, ink.g, ink.b, ink.a * 0.6f};
+    const D2D1_COLOR_F scheda = scuro ? D2D1::ColorF(1, 1, 1, 0.08f) : D2D1::ColorF(1, 1, 1, 0.52f);
+    const D2D1_COLOR_F blu = D2D1::ColorF(0.345f, 0.396f, 0.949f, 1);
+
+    pennello->SetColor(ink);
+    scrivi(L"Discord", fmtTitolo, {m, 14 * dpi, PW - m, 38 * dpi});
+    int nuove = 0;
+    for (const auto& v : dcStato.voci) if (v.seq > dcStato.evidenza) nuove++;
+    if (nuove > 0) {
+        wchar_t b[48];
+        swprintf(b, 48, testi::t(L"%d da leggere", L"%d new"), nuove);
+        const float px = m + larghezzaTesto(L"Discord", fmtTitolo) + 12 * dpi;
+        const D2D1_RECT_F r = {px, 17 * dpi, px + larghezzaTesto(b, fmtNome) + 16 * dpi, 35 * dpi};
+        pennello->SetColor(blu);
+        dc->FillRoundedRectangle({r, 9 * dpi, 9 * dpi}, pennello);
+        pennello->SetColor(D2D1::ColorF(1, 1, 1, 1));
+        scrivi(b, fmtNome, r);
+    }
+
+    const float listTop = DC_TESTA * dpi, listBottom = PH - DC_PIEDE * dpi;
+    pennello->SetColor(D2D1::ColorF(scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, 0.08f));
+    dc->DrawLine({m, listTop - 2 * dpi}, {PW - m, listTop - 2 * dpi}, pennello, 1.0f);
+
+    if (dcStato.voci.empty()) {
+        dcScroll = dcScrollMax = 0;
+        const D2D1_RECT_F re = {m, listTop + 8 * dpi, PW - m, listTop + 70 * dpi};
+        pennello->SetColor(scheda);
+        dc->FillRoundedRectangle({re, rp, rp}, pennello);
+        const bool negato = dcStato.letto && !dcStato.permesso;
+        if (negato) evidenzia(aggiungi(re, A_DISCORD_PERMESSO, 0), re, scuro, rp);
+        pennello->SetColor(ink);
+        scrivi(!dcStato.letto ? L"\u2026" : negato ? testi::t(L"Notifiche non leggibili", L"Can't read notifications")
+                                                 : testi::t(L"Nessun messaggio recente", L"No recent messages"),
+               fmtVoce, {re.left + 14 * dpi, re.top + 10 * dpi, re.right - 14 * dpi, re.top + 30 * dpi});
+        pennello->SetColor(tenue);
+        if (dcStato.letto)
+            scrivi(negato ? testi::t(L"Consenti l'accesso alle notifiche nelle impostazioni", L"Allow access to notifications in Settings")
+                          : testi::t(L"Qui compaiono le notifiche di Discord", L"Discord notifications appear here"),
+                   fmtSotto, {re.left + 14 * dpi, re.top + 32 * dpi, re.right - 14 * dpi, re.bottom - 8 * dpi});
+    } else {
+        const float contentH = (float)dcStato.voci.size() * DC_SCHEDA * dpi;
+        const float viewH = std::max(0.0f, listBottom - listTop - 6 * dpi);
+        dcScrollMax = std::max(0.0f, contentH - viewH);
+        dcScroll = std::clamp(dcScroll, 0.0f, dcScrollMax);
+
+        dc->PushAxisAlignedClip({0, listTop, PW, listBottom}, D2D1_ANTIALIAS_MODE_ALIASED);
+        for (size_t i = 0; i < dcStato.voci.size(); i++) {
+            const float y = listTop + 6 * dpi + (float)i * DC_SCHEDA * dpi - dcScroll;
+            const D2D1_RECT_F r = {m, y, PW - m, y + (DC_SCHEDA - 6) * dpi};
+            if (r.bottom < listTop || r.top > listBottom) continue;
+            const discord::Voce& v = dcStato.voci[i];
+            pennello->SetColor(scheda);
+            dc->FillRoundedRectangle({r, rp, rp}, pennello);
+            // (la parte sotto la testata o il piede non si clicca)
+            const D2D1_RECT_F rz = {r.left, std::max(r.top, listTop), r.right, std::min(r.bottom, listBottom)};
+            evidenzia(aggiungi(rz, A_DISCORD_VOCE, (int)i), r, scuro, rp);
+
+            const std::wstring q = quandoN(v.quando);
+            const float qw = larghezzaTesto(q, fmtSotto) + 2 * dpi, tx = r.left + 24 * dpi, dx = r.right - 12 * dpi;
+            if (v.seq > dcStato.evidenza) {   // pallino: arrivata dopo l'apertura di prima
+                pennello->SetColor(blu);
+                dc->FillEllipse({{r.left + 13 * dpi, r.top + 17 * dpi}, 3.5f * dpi, 3.5f * dpi}, pennello);
+            }
+            pennello->SetColor(tenue);
+            scrivi(q, fmtSotto, {dx - qw, r.top + 8 * dpi, dx + 2 * dpi, r.top + 26 * dpi});
+            const float limite = dx - qw - 8 * dpi;
+            pennello->SetColor(ink);
+            scrivi(v.autore, fmtVoce, {tx, r.top + 7 * dpi, limite, r.top + 27 * dpi});
+            pennello->SetColor(tenue);
+            if (!v.canale.empty()) {
+                const float cx = tx + larghezzaTesto(v.autore, fmtVoce) + 8 * dpi;
+                if (cx + 24 * dpi < limite) scrivi(v.canale, fmtSotto, {cx, r.top + 8 * dpi, limite, r.top + 27 * dpi});
+            }
+            scrivi(v.testo, fmtSotto, {tx, r.top + 31 * dpi, dx, r.top + 50 * dpi});
+        }
+        dc->PopAxisAlignedClip();
+
+        if (dcScrollMax > 0) {
+            const float hb = std::max(18 * dpi, viewH * viewH / contentH);
+            const float yb = listTop + 4 * dpi + (viewH - hb) * (dcScroll / dcScrollMax);
+            pennello->SetColor(scuro ? D2D1::ColorF(1, 1, 1, 0.22f) : D2D1::ColorF(0, 0, 0, 0.16f));
+            dc->FillRoundedRectangle({{PW - 7 * dpi, yb, PW - 4 * dpi, yb + hb}, 1.5f * dpi, 1.5f * dpi}, pennello);
+        }
+    }
+
+    const float py = PH - 46 * dpi;
+    pennello->SetColor(D2D1::ColorF(scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, scuro ? 1.f : 0.f, 0.10f));
+    dc->DrawLine({m, py}, {PW - m, py}, pennello, 1.0f);
+    const D2D1_RECT_F rPiede = {m - 8 * dpi, py + 6 * dpi, PW - m + 8 * dpi, PH - 8 * dpi};
+    evidenzia(aggiungi(rPiede, A_DISCORD_APRI, 0), rPiede, scuro, 6 * dpi);
+    pennello->SetColor(ink);
+    scrivi(testi::t(L"Apri Discord", L"Open Discord"), fmtVoce, {m, rPiede.top, PW - m - 20 * dpi, rPiede.bottom});
+    chevronDestra(PW - m - 4 * dpi, (rPiede.top + rPiede.bottom) / 2);
+}
+
 // ---- Widget personalizzati (JSON) ----
 static constexpr float WP_TESTA = 62, WP_TESTA_COMP = 52, WP_SCHEDA = 70, WP_PIEDE = 48;
 
@@ -4651,6 +4786,17 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             chiudiPannello();
             logitech::apriGHub();
             break;
+        case A_DISCORD_VOCE:
+            // come una notifica del centro: si apre Discord e, se si e' aperto, la notifica se ne va da Windows. Il
+            // canale giusto non si puo' aprire: Windows non da' il contenuto di attivazione della notifica (apriAppNotifica)
+            if (e.indice >= 0 && e.indice < (int)dcStato.voci.size()) {
+                const discord::Voce n = dcStato.voci[e.indice];
+                chiudiPannello();
+                if (apriDiscord(n.aumid, n.app)) lettoreN.rimuovi(n.id);
+            }
+            break;
+        case A_DISCORD_APRI: chiudiPannello(); apriDiscord(L"", L""); break;
+        case A_DISCORD_PERMESSO: chiudiPannello(); apriPagina(L"ms-settings:privacy-notifications"); break;
         case A_ASHARK_AGGIORNA:
             aSharkMon.aggiornaOra();
             pDirty = true;
@@ -4854,6 +5000,10 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
                 d->aSharkScroll = std::clamp(d->aSharkScroll - GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA * 44.0f * d->dpi, 0.0f, d->aSharkScrollMax);
                 d->pDirty = true;
             }
+            else if (m == WM_MOUSEWHEEL && d->pannelloTipo == P_DISCORD) {
+                d->dcScroll = std::clamp(d->dcScroll - GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA * 44.0f * d->dpi, 0.0f, d->dcScrollMax);
+                d->pDirty = true;
+            }
             else if (m == WM_MOUSEWHEEL && d->pannelloTipo == P_WPLUGIN) {
                 d->wplugScroll = std::clamp(d->wplugScroll - GET_WHEEL_DELTA_WPARAM(w) / (float)WHEEL_DELTA * 44.0f * d->dpi, 0.0f, d->wplugScrollMax);
                 d->pDirty = true;
@@ -4912,8 +5062,8 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
                 }
                 // il fuoco va via perche' si e' cliccata l'isola: decide quel clic (apre, chiude o cambia pannello).
                 // Chiudendo qui, il clic subito dopo riaprirebbe quello appena chiuso
-                POINT pt; GetCursorPos(&pt); const RECT is = d->rettIsolaSchermo(), ia = d->rettAISchermo(), il = d->rettLogiSchermo(), ias = d->rettASharkSchermo(), ig = d->rettGitHubSchermo();
-                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) && (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || d->suIconaWPluginSchermo(pt))) return 0;
+                POINT pt; GetCursorPos(&pt); const RECT is = d->rettIsolaSchermo(), ia = d->rettAISchermo(), il = d->rettLogiSchermo(), ias = d->rettASharkSchermo(), ig = d->rettGitHubSchermo(), id = d->rettDiscordSchermo();
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) && (PtInRect(&is, pt) || PtInRect(&ia, pt) || PtInRect(&il, pt) || PtInRect(&ias, pt) || PtInRect(&ig, pt) || PtInRect(&id, pt) || d->suIconaWPluginSchermo(pt))) return 0;
                 d->chiudiTutte();
             }
             return 0;
@@ -4991,6 +5141,14 @@ inline auto Motore::rettGitHub() const -> D2D1_RECT_F {
     return {x, yb - S, x + S, yb};
 }
 
+inline auto Motore::rettDiscord() const -> D2D1_RECT_F {
+    const auto pos = posizioniRiposo();
+    float x = W - S * 2 - GAP - 12 * dpi;
+    for (size_t i = 0; i < voci.size() && i < pos.size(); i++) if (voci[i].avvio == AVVIO_DISCORD) x = pos[i];
+    const float yb = yBaseRiposo();
+    return {x, yb - S, x + S, yb};
+}
+
 inline auto Motore::rettWPlugin(const std::wstring& id) const -> D2D1_RECT_F {
     const auto pos = posizioniRiposo();
     float x = W - S * 2 - GAP - 12 * dpi;
@@ -5027,6 +5185,12 @@ inline auto Motore::rettASharkSchermo() const -> RECT {
 inline auto Motore::rettGitHubSchermo() const -> RECT {
     if (!mostraGitHub) return RECT{};
     const D2D1_RECT_F r = rettGitHub();
+    return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
+}
+
+inline auto Motore::rettDiscordSchermo() const -> RECT {
+    if (!mostraDiscord) return RECT{};
+    const D2D1_RECT_F r = rettDiscord();
     return aSchermo({r.left, r.top - PAD, r.right, r.bottom + PAD});
 }
 

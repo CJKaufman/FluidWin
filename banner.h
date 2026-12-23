@@ -195,6 +195,8 @@ public:
     std::function<bool()> notchOccupato;   // il notch sta ancora mostrando la notifica che gli abbiamo dato
     // quante notifiche ha ogni app (AppUserModelID minuscolo), a ogni lettura: i numeri sulle icone del dock
     std::function<void(const std::unordered_map<std::wstring, int>&)> conteggi;
+    // l'elenco letto, quando cambia (anche parziale): il widget Discord non lo rilegge per conto suo (discord.h)
+    std::function<void(const std::vector<notifiche::Notifica>&)> elenco;
     bool attivo = false;
     std::function<void(const char*)> registro;   // righe per il registro (diagnosi)
     int statoOra() const { return stato; }
@@ -433,6 +435,7 @@ private:
             for (const auto& n : lista) if (!n.aumid.empty()) { std::wstring k = n.aumid; for (auto& ch : k) ch = (wchar_t)towlower(ch); c[k]++; }
             conteggi(c);
         }
+        if (elenco) elenco(lista);
         std::unordered_set<UINT32> ora;
         for (auto it = lista.rbegin(); it != lista.rend(); ++it) {   // dalla piu' vecchia: in coda nell'ordine di arrivo
             const auto& n = *it;

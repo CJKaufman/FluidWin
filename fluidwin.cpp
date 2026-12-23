@@ -5390,6 +5390,7 @@ static void applicaImpostazioni() {
                    gDock.impostaGiochi(v.dockGiochi); gDock.impostaAI(v.dockAI); gDock.impostaAINascondiCLI(v.aiNascondiCLI); gDock.impostaLogi(v.dockLogi); gDock.impostaLogiAnimCarica(v.logiAnimCarica); gDock.impostaLogiGlowColore(v.logiGlowColore);
                    gDock.impostaAShark(v.dockAShark); gDock.impostaASharkAnimCarica(v.aSharkAnimCarica); gDock.impostaASharkGlowColore(v.aSharkGlowColore);
                    gDock.impostaGitHub(v.dockGitHub); gDock.impostaGitHubIntervallo(v.githubIntervallo); gDock.impostaGitHubAnim(v.githubAnim);
+                   gDock.discordDalBanner(gBanner.attivo); gDock.impostaDiscord(v.dockDiscord);
                    applicaCursoriDock(); gDock.impostaColore(v.dockColore);
                    const bool si = schermoInteroAttivo();
                    gLauncherTasto = !si;
@@ -6566,6 +6567,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gDock.impostaGitHub(impostazioni::valori().dockGitHub);
     gDock.impostaGitHubIntervallo(impostazioni::valori().githubIntervallo);
     gDock.impostaGitHubAnim(impostazioni::valori().githubAnim);
+    gDock.impostaDiscord(impostazioni::valori().dockDiscord);
     gProvaDockFermo = gLog && provaDockFermo; gGenio.misuraTempi = gLog && provaTempi;
     gDock.provaGpu = (gLog && provaGpu) ? 1 : gpuSchermo ? 2 : 0;
     gDockOk = gDock.inizializza(inst);
@@ -6632,6 +6634,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return !a.empty() && (INT_PTR)ShellExecuteW(nullptr, L"open", (L"shell:AppsFolder\\" + a).c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
     };
     gBanner.conteggi = [](const std::unordered_map<std::wstring, int>& c) { if (gDockOk) gDock.numeriNotificheNuovi(c); };
+    gBanner.elenco = [](const std::vector<notifiche::Notifica>& l) { if (gDockOk) gDock.notificheDalBanner(l); };
     giochiNoti();   // (nel registro: quanti giochi conosce)
     // batteria e cuffie Bluetooth: un avviso nel notch
     sensori::Sensori::io().avviso = [](const std::wstring& t, int s, int v, bool a) {
