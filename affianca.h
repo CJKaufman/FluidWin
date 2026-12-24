@@ -17,6 +17,7 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <vector>
 #include "vetro.h"
 
 namespace affianca {
@@ -106,8 +107,11 @@ inline Zona zonaDi(const RECT& v, HMONITOR m) {
 inline bool oltre(POINT p) { return MonitorFromPoint(p, MONITOR_DEFAULTTONULL) != nullptr; }
 
 // casella sotto il mouse mentre si trascina: bordo in alto -> pieno (negli angoli in alto: quarti), bordi laterali ->
-// meta' (vicino agli angoli: quarti). Solo bordi veri dello schermo, non quelli in comune con un altro
-inline Zona zonaDalPunto(POINT p, HMONITOR& m) {
+// meta' (vicino agli angoli: quarti). Su un bordo laterale in comune con un altro schermo il mouse non si ferma: li' vale
+// una fascia di 8 punti e 'comune' e' vero, e chi chiama accetta la casella solo se il mouse ci resta un attimo (prima
+// quei bordi erano esclusi, e con due schermi affiancati meta' delle caselle non c'era: issue #79)
+inline Zona zonaDalPunto(POINT p, HMONITOR& m, bool& comune) {
+    comune = false;
     m = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
     MONITORINFO mi{}; mi.cbSize = sizeof(mi);
     if (!m || !GetMonitorInfoW(m, &mi)) return NESSUNA;
@@ -122,9 +126,20 @@ inline Zona zonaDalPunto(POINT p, HMONITOR& m) {
         if (p.x >= s.right - angolo) return ALTO_DX;
         return PIENO;
     }
-    if (sx) return p.y < s.top + angolo ? ALTO_SX : p.y >= s.bottom - angolo ? BASSO_SX : SINISTRA;
-    if (dx) return p.y < s.top + angolo ? ALTO_DX : p.y >= s.bottom - angolo ? BASSO_DX : DESTRA;
+    const LONG fascia = (LONG)std::lround(8 * d);
+    const bool sxC = !sx && p.x < s.left + fascia && oltre({s.left - 1, p.y}), dxC = !dx && p.x >= s.right - fascia && oltre({s.right, p.y});
+    comune = sxC || dxC;
+    if (sx || sxC) return p.y < s.top + angolo ? ALTO_SX : p.y >= s.bottom - angolo ? BASSO_SX : SINISTRA;
+    if (dx || dxC) return p.y < s.top + angolo ? ALTO_DX : p.y >= s.bottom - angolo ? BASSO_DX : DESTRA;
     return NESSUNA;
+}
+
+// le caselle che restano libere dopo aver messo una finestra in z (per proporre le altre finestre, proposte.h)
+inline std::vector<RECT> restoDi(Zona z, HMONITOR m) {
+    std::vector<RECT> r;
+    if (z == SINISTRA || z == DESTRA) r.push_back(rettZona(m, z == SINISTRA ? DESTRA : SINISTRA));
+    else if (z >= ALTO_SX && z <= BASSO_DX) for (Zona q : {ALTO_SX, ALTO_DX, BASSO_SX, BASSO_DX}) if (q != z) r.push_back(rettZona(m, q));
+    return r;
 }
 
 // ---- anteprima: vetro che mostra dove andra' la finestra (molla verso la casella, sfuma uscendo) ----
@@ -282,13 +297,14 @@ inline RECT rettMillesimi(HMONITOR m, const RECT& p) {
 // Si chiude scegliendo, con il mouse fuori dal riquadro e dal tasto per un attimo, con un clic altrove o con Esc
 class Riquadro {
 public:
-    std::function<void(HWND, const RECT&, HMONITOR)> scelto;   // finestra, casella (rettangolo visibile), schermo
+    // finestra, casella (rettangolo visibile), schermo, altre caselle della stessa disposizione
+    std::function<void(HWND, const RECT&, HMONITOR, const std::vector<RECT>&)> scelto;
 
     // per la finestra h, appeso sotto il punto 'ancora' (centro in basso del tasto); 'tasto': zona in cui il mouse
     // puo' restare senza che si chiuda (il tasto ingrandisci). daTastiera: Win+Z (si chiude solo con Esc o un clic)
     void mostra(HWND h, POINT ancora, const RECT& tasto, bool daTastiera) {
         if (!fin.fin && !crea()) return;
-        finestra = h; zonaTasto = tasto; tastiera = daTastiera;
+        finestra = h; zonaTasto = tasto; tastiera = daTastiera; trascina = false;
         mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         fin.aggiornaTema();
         fin.dpi = vetro::dpiMonitor(MonitorFromPoint(ancora, MONITOR_DEFAULTTONEAREST));
@@ -313,6 +329,32 @@ public:
     bool aperta() const { return aperto; }
     HWND di() const { return finestra; }
 
+    // Trascinando una finestra (issue #79: cosi' si arriva anche ai terzi, come in Windows 11): il mouse resta un attimo
+    // sul bordo in alto e il riquadro esce li' sotto; la casella si sceglie passandoci sopra e lasciando la finestra. Il
+    // mouse e' catturato dalla finestra trascinata, qui non arriva niente: lo guida chi segue il trascinamento
+    void mostraTrascinando(HWND h, POINT p, HMONITOR m) {
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(m, &mi)) return;
+        mostra(h, POINT{p.x, mi.rcMonitor.top + (LONG)std::lround(44 * vetro::dpiMonitor(m))}, RECT{}, false);
+        if (!aperto) return;
+        mon = m; trascina = true;   // (la casella e' sullo schermo del mouse, non su quello della finestra)
+    }
+    bool trascinando() const { return aperto && !uscendo && trascina; }
+    // il mouse e' sul riquadro o nella striscia che lo separa dal bordo in alto: il riquadro resta
+    bool vicino(POINT p) const {
+        const LONG g = (LONG)std::lround(28 * fin.dpi);
+        return MonitorFromPoint(p, MONITOR_DEFAULTTONULL) == mon && p.x >= x0 - g && p.x < x0 + w + g && p.y < y0 + hh + g;
+    }
+    // la casella sotto il mouse (si accende); false se non ce n'e' una. resto: le altre della stessa disposizione
+    bool sceltaTrascinando(POINT p, RECT& z, std::vector<RECT>& resto) {
+        int dd = -1, cc = -1; casellaIn((float)(p.x - x0), (float)(p.y - y0), dd, cc);
+        sopraD = dd; sopraC = cc;
+        if (dd < 0) return false;
+        int quante = 0; const Disposizione* ds = disposizioni(quante);
+        z = rettMillesimi(mon, ds[dd].p[cc]); resto = altre(dd, cc);
+        return true;
+    }
+
     bool messaggio(HWND, UINT m, WPARAM wp, LPARAM l, LRESULT& r) {
         r = 0;
         switch (m) {
@@ -330,7 +372,7 @@ public:
                     int quante = 0; const Disposizione* ds = disposizioni(quante);
                     const RECT z = rettMillesimi(mon, ds[dd].p[cc]);
                     chiudi();
-                    if (scelto && IsWindow(finestra)) scelto(finestra, z, mon);
+                    if (scelto && IsWindow(finestra)) scelto(finestra, z, mon, altre(dd, cc));
                 }
                 return true;
             }
@@ -344,7 +386,7 @@ private:
     vetro::Finestra fin;
     HWND finestra = nullptr; HMONITOR mon = nullptr;
     RECT zonaTasto{};
-    bool tastiera = false, aperto = false, uscendo = false;
+    bool tastiera = false, aperto = false, uscendo = false, trascina = false;
     int w = 0, hh = 0, x0 = 0, y0 = 0, sopraD = -1, sopraC = -1;
     double k = 0, t0 = 0, tOut = 0, tPrec = 0, tFuori = 0;
     double luce[16] = {};   // per casella (disposizione*4 + casella): quanto e' accesa, 0..1
@@ -352,6 +394,12 @@ private:
     bool crea() {
         if (!fin.crea(L"FluidWin.Layout", vetro::procedura<Riquadro>, this, false)) return false;
         return true;
+    }
+    std::vector<RECT> altre(int dd, int cc) const {
+        int quante = 0; const Disposizione* ds = disposizioni(quante);
+        std::vector<RECT> r;
+        for (int c = 0; c < ds[dd].n; c++) if (c != cc) r.push_back(rettMillesimi(mon, ds[dd].p[c]));
+        return r;
     }
     D2D1_RECT_F carta(int i) const {
         const float d = fin.dpi, x = (MARGINE + i * (CARTA_L + SPAZIO)) * d, y = MARGINE * d;
@@ -393,7 +441,8 @@ private:
             if (std::fabs(l - obj) > 0.01) { l += (obj - l) * std::min(1.0, dt * 18); ancora = true; } else l = obj;
         }
         // chiusura da sola: il mouse fuori dal riquadro e dal tasto per 0,35 s (non con Win+Z), o un clic altrove
-        if (!uscendo) {
+        if (!uscendo && trascina) { if (!IsWindow(finestra)) chiudi(); ancora = true; }   // (lo chiude chi segue il trascinamento)
+        else if (!uscendo) {
             POINT p; GetCursorPos(&p);
             RECT rr; GetWindowRect(fin.fin, &rr); InflateRect(&rr, 6, 6);
             const bool dentro = PtInRect(&rr, p) || PtInRect(&zonaTasto, p);

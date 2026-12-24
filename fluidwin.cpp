@@ -42,6 +42,7 @@
 #include "destro.h"
 #include "aggiorna.h"
 #include "affianca.h"
+#include "proposte.h"
 
 // ---------------------------------------------------------------------------------------------
 // Parametri
@@ -1673,9 +1674,23 @@ static affianca::Anteprima gAffAnteprima;
 static HWND gAffH = nullptr;                    // finestra trascinata (spostamento, non ridimensionamento)
 static affianca::Zona gAffZona = affianca::NESSUNA;
 static HMONITOR gAffMon = nullptr;
+static RECT gAffCasella{};                      // casella scelta nel riquadro dei layout trascinando (gAffSuCasella)
+static bool gAffSuCasella = false;
+static std::vector<RECT> gAffAltre;             // ... e le altre della stessa disposizione
+static POINT gAffFermoPt{};                     // bordo fra due schermi e bordo in alto: da quando il mouse e' li'
+static affianca::Zona gAffFermaZona = affianca::NESSUNA;
+static double gAffFermoT = 0;
+static affianca::Riquadro gAffRiquadro;
+static void proponiResto(HWND h, std::vector<RECT> resto, HMONITOR m);
+static void smettiProposte();
+static void lasciaArrivo(HWND h);
 static bool misuraDiversa(int dw, int dh, int& volte);
 static int gAffDiverse = 0;
 static SIZE gAffMisura{};                       // misura della finestra all'inizio del trascinamento (0: non ancora)
+static POINT gPremuto{};                        // ultima pressione del tasto sinistro (gancio del mouse) e quando
+static double gPremutoT = -10;
+static HWND gPremutoH = nullptr;                // finestra premuta sulla barra e cosa ha risposto in quel momento (hit test)
+static DWORD_PTR gPremutoColpo = 0;
 static float gAffDpi = 0;                       // scala dello schermo su cui stava quando e' stata presa la misura
 static bool gAffAttivo = false;                 // affiancamento di FluidWin acceso (Snap di Windows spento)
 static std::atomic<HWND> gFgAff{nullptr};       // finestra in primo piano che si puo' affiancare da tastiera (gancio)
@@ -1725,8 +1740,14 @@ static void affiancaInRett(HWND h, bool pieno, const RECT& v, const char* perche
     logf("affianca %p senza preparazione: comando dato subito", h);
 }
 
+// fine del trascinamento seguito, per qualsiasi motivo: via l'anteprima e il riquadro dei layout
+static void affiancaVia() {
+    KillTimer(gMessaggi, 24); gAffAnteprima.togli();
+    if (gAffRiquadro.trascinando()) gAffRiquadro.chiudi();
+    gAffH = nullptr; gAffZona = affianca::NESSUNA; gAffSuCasella = false;
+}
 static void affiancaPasso() {
-    if (!gAffH || !IsWindow(gAffH)) { KillTimer(gMessaggi, 24); gAffAnteprima.togli(); gAffH = nullptr; return; }
+    if (!gAffH || !IsWindow(gAffH)) { affiancaVia(); return; }
     // cambiata di misura durante il gesto: era un ridimensionamento, niente casella
     if (RECT wr; !IsZoomed(gAffH) && GetWindowRect(gAffH, &wr)) {
         const SIZE s = {wr.right - wr.left, wr.bottom - wr.top};
@@ -1736,12 +1757,30 @@ static void affiancaPasso() {
         if (!gAffMisura.cx || std::fabs(dpiOra - gAffDpi) > 0.01f) { gAffMisura = s; gAffDpi = dpiOra; }
         else if (misuraDiversa(s.cx - gAffMisura.cx, s.cy - gAffMisura.cy, gAffDiverse)) {
             logf("affianca %p: cambiata di misura durante il trascinamento, niente casella", gAffH);
-            KillTimer(gMessaggi, 24); gAffAnteprima.togli(); gAffH = nullptr; gAffZona = affianca::NESSUNA; return;
+            affiancaVia(); return;
         }
     }
-    POINT pt; GetCursorPos(&pt);
-    HMONITOR m = nullptr;
-    const affianca::Zona z = affianca::zonaDalPunto(pt, m);
+    POINT pt{};
+    if (!GetCursorPos(&pt)) return;   // (richiesta UAC o schermo bloccato)
+    HMONITOR m = nullptr; bool comune = false;
+    affianca::Zona z = affianca::zonaDalPunto(pt, m, comune);
+    // da quanto il mouse e' nella stessa zona
+    if (z != gAffFermaZona || m != MonitorFromPoint(gAffFermoPt, MONITOR_DEFAULTTONEAREST)) { gAffFermaZona = z; gAffFermoT = ora(); }
+    gAffFermoPt = pt;
+    const double fermo = ora() - gAffFermoT;
+    // bordo fra due schermi: il mouse ci passa per andare di la', la casella vale solo se ci resta
+    if (comune && fermo < 0.18) z = affianca::NESSUNA;
+    // bordo in alto: dopo un attimo esce il riquadro dei layout (chi lascia subito ingrandisce, come sempre)
+    if (z == affianca::PIENO && fermo >= 0.25 && !gAffRiquadro.aperta()) gAffRiquadro.mostraTrascinando(gAffH, pt, m);
+    if (gAffRiquadro.trascinando()) {
+        RECT c{};
+        if (!gAffRiquadro.vicino(pt)) { gAffRiquadro.chiudi(); gAffSuCasella = false; gAffZona = affianca::NESSUNA; gAffMon = nullptr; gAffAnteprima.togli(); }
+        else if (gAffRiquadro.sceltaTrascinando(pt, c, gAffAltre)) {
+            if (!gAffSuCasella || !EqualRect(&c, &gAffCasella)) gAffAnteprima.verso(c, pt, gAffH);
+            gAffSuCasella = true; gAffCasella = c; gAffZona = affianca::NESSUNA; gAffMon = m;
+            return;
+        } else if (gAffSuCasella) { gAffSuCasella = false; gAffMon = nullptr; }   // (uscito dalle caselle: si ricalcola)
+    }
     if (z != gAffZona || m != gAffMon) {
         gAffZona = z; gAffMon = m;
         if (z != affianca::NESSUNA) gAffAnteprima.verso(affianca::rettZona(m, z), pt, gAffH); else gAffAnteprima.togli();
@@ -1749,7 +1788,8 @@ static void affiancaPasso() {
 }
 
 static void affiancaInizio(HWND h) {
-    gAffH = nullptr; gAffZona = affianca::NESSUNA; gAffMon = nullptr;
+    smettiProposte(); lasciaArrivo(h);
+    gAffH = nullptr; gAffZona = affianca::NESSUNA; gAffMon = nullptr; gAffSuCasella = false; gAffFermaZona = affianca::NESSUNA;
     if (!gAffAttivo || gPausa || !finestraApp(h) || IsIconic(h) || !(GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME)) return;
     // spostamento o ridimensionamento: lo dice la finestra (hit test nel punto preso). Solo barra (HTCAPTION) o zona
     // normale (HTCLIENT: app che si spostano da sole) sono spostamenti. Prima bastava il punto dentro il rettangolo
@@ -1757,6 +1797,21 @@ static void affiancaInizio(HWND h) {
     POINT pt; GetCursorPos(&pt);
     DWORD_PTR colpo = 0;
     if (!SendMessageTimeoutW(h, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y), SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &colpo)) return;
+    // L'evento arriva dopo la pressione: tirando su in fretta il mouse e' gia' sul bordo in alto della finestra, ancora
+    // ferma, e uno spostamento passava per un ridimensionamento: niente caselle (issue #79, misurato: premuto a 16 px dal
+    // bordo, hit test 12). Vale la risposta presa alla pressione. Senza (animazioni spente: suSinistro non la chiede) si
+    // riprova sul punto premuto: la finestra puo' essersi gia' mossa sotto quel punto, quindi basta che non sia un bordo;
+    // se era davvero un ridimensionamento lo dice poi la misura che cambia (affiancaPasso)
+    if (colpo != HTCAPTION && colpo != HTCLIENT && ora() - gPremutoT < 3) {
+        DWORD_PTR primo = 0; RECT wr{};
+        if (gPremutoH == h) primo = gPremutoColpo;
+        else if (!GetWindowRect(h, &wr) || !PtInRect(&wr, gPremuto) ||
+                 !SendMessageTimeoutW(h, WM_NCHITTEST, 0, MAKELPARAM(gPremuto.x, gPremuto.y), SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &primo)) primo = 0;
+        if (primo == HTCAPTION || primo == HTCLIENT) {
+            if (gLog) logf("affianca %p: hit test %d dove sta il mouse, ma presa dalla barra", h, (int)colpo);
+            colpo = HTCAPTION;
+        }
+    }
     if (colpo != HTCAPTION && colpo != HTCLIENT) { if (gLog) logf("affianca %p: preso il bordo (hit test %d), e' un ridimensionamento", h, (int)colpo); return; }
     gAffH = h;
     // misura di partenza (per riconoscere un ridimensionamento): da ingrandita la si prende appena Windows la rimette
@@ -1767,14 +1822,26 @@ static void affiancaInizio(HWND h) {
     SetTimer(gMessaggi, 24, 15, nullptr);
 }
 
+static bool gAngoloArmato = true;                // angolo della panoramica (controllaAngolo): si riarma quando il mouse esce
+static bool nellAngolo(POINT pt);
 static void affiancaFine(HWND h) {
+    // (trascinamento piu' corto di un giro di controllaAngolo: il tasto premuto non l'ha visto)
+    if (POINT pt{}; GetCursorPos(&pt) && nellAngolo(pt)) gAngoloArmato = false;
     if (h != gAffH) return;
     KillTimer(gMessaggi, 24);
     affiancaPasso();   // (l'ultima posizione del mouse)
     const affianca::Zona z = gAffZona; const HMONITOR m = gAffMon;
-    gAffH = nullptr; gAffZona = affianca::NESSUNA;
-    gAffAnteprima.togli();
-    if (z != affianca::NESSUNA) affiancaIn(h, z, m, "trascinamento sul bordo");
+    const bool suCasella = gAffSuCasella; const RECT casella = gAffCasella;
+    affiancaVia();
+    // finito con Esc (tasto del mouse ancora giu'): Windows ha rimesso la finestra dov'era, niente casella
+    if ((GetAsyncKeyState(VK_ESCAPE) | GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON)) & 0x8000) {
+        logf("affianca %p: trascinamento annullato", h); return;
+    }
+    if (suCasella) {
+        logf("affianca %p: casella dal riquadro dei layout, trascinando", h);
+        affiancaInRett(h, false, casella, "riquadro dei layout");
+        proponiResto(h, gAffAltre, m);
+    } else if (z != affianca::NESSUNA) { affiancaIn(h, z, m, "trascinamento sul bordo"); proponiResto(h, affianca::restoDi(z, m), m); }
 }
 
 // ---- stacco dall'ingrandita: presa dalla barra e trascinata, torna normale sotto il mouse ----
@@ -1873,6 +1940,7 @@ static void staccaPasso() {
 static void suAffiancaTasto(bool destra, HWND h) {
     using namespace affianca;
     if (!IsWindow(h)) return;
+    lasciaArrivo(h);
     InfoFinestra* i = traccia(h);
     if (!i || !leggiRettangoli(h, *i)) return;
     HMONITOR m = MonitorFromRect(&i->visibile, MONITOR_DEFAULTTONEAREST);
@@ -1895,10 +1963,138 @@ static void suAffiancaTasto(bool destra, HWND h) {
     }
     if (z == ora) return;
     affiancaIn(h, z, m, destra ? "Win+Destra" : "Win+Sinistra");
+    proponiResto(h, affianca::restoDi(z, m), m);
+}
+
+// ---- finestre per lo spazio rimasto (affianca::Proposte, issue #79) ----
+// Dopo un affiancamento le caselle libere della stessa disposizione si riempiono una alla volta: il vetro sulla prima
+// propone le altre finestre, quella scelta ci va e si passa alla prossima. Il timer 26 lo fa comparire quando
+// l'animazione dell'affiancamento e' finita; il 27 controlla che una finestra ridotta, ripristinata, sia nella casella
+static affianca::Proposte gProposte;
+static std::vector<RECT> gPropResto;            // caselle ancora da riempire, la prima e' quella proposta
+static std::vector<HWND> gPropMesse;            // finestre gia' messe in questa disposizione
+static HMONITOR gPropMon = nullptr;
+static struct { HWND h = nullptr; RECT z{}; double t = 0; } gPropArrivo;
+static double gPropDa = 0;                      // ultimo affiancamento chiesto per questa disposizione
+// L'utente fa altro con la ridotta appena scelta (Win+freccia, trascinamento) mentre torna: non la si riporta nella
+// casella a cose fatte (rilettura della 1.6.3, N2)
+static void lasciaArrivo(HWND h) {
+    if (h && h == gPropArrivo.h) { KillTimer(gMessaggi, 27); gPropArrivo.h = nullptr; }
+}
+static void smettiProposte() {
+    KillTimer(gMessaggi, 26); gPropResto.clear(); gPropMesse.clear();
+    gProposte.chiudi();
+}
+static void proponiResto(HWND h, std::vector<RECT> resto, HMONITOR m) {
+    smettiProposte();
+    if (!impostazioni::valori().proponi || resto.empty() || !m) return;
+    gPropResto = std::move(resto); gPropMesse = {h}; gPropMon = m; gPropDa = ora();
+    SetTimer(gMessaggi, 26, 420, nullptr);
+}
+static bool vicini(const RECT& a, const RECT& b, LONG q) {
+    return std::abs(a.left - b.left) <= q && std::abs(a.top - b.top) <= q && std::abs(a.right - b.right) <= q && std::abs(a.bottom - b.bottom) <= q;
+}
+// le finestre gia' messe sono ancora li'? Chiusa, ridotta o ingrandita una, la disposizione non c'e' piu'
+static bool disposizioneValida() {
+    for (HWND h : gPropMesse) if (!IsWindow(h) || IsZoomed(h) || (IsIconic(h) && h != gPropArrivo.h)) return false;
+    return !gPropMesse.empty();
+}
+static void proponiPasso() {
+    KillTimer(gMessaggi, 26);
+    // Affiancata da ingrandita: resta ingrandita finche' il comando non e' arrivato (copertura della foto, app lenta), e
+    // qui sembrava una disposizione disfatta: niente proposte (rilettura della 1.6.3, N1). Si aspetta, con un limite
+    if (const HWND u = gPropMesse.empty() ? nullptr : gPropMesse.back(); gAffAttivo && !gPausa && !gInSpostamento && u && IsZoomed(u) &&
+        (animDi(u) || ora() - gPropDa < 1.5)) { SetTimer(gMessaggi, 26, 60, nullptr); return; }
+    if (!gAffAttivo || gPausa || gInSpostamento || !disposizioneValida()) {
+        logf("proposte: niente (affiancamento %d, pausa %d, in spostamento %p, disposizione %d)", (int)gAffAttivo, (int)gPausa, gInSpostamento, (int)disposizioneValida());
+        smettiProposte(); return;
+    }
+    if (gPropArrivo.h && gPropArrivo.h == gPropMesse.back() && IsIconic(gPropArrivo.h)) { SetTimer(gMessaggi, 26, 100, nullptr); return; }   // (sta ancora tornando)
+    if (!gPropMesse.empty() && animDi(gPropMesse.back())) { SetTimer(gMessaggi, 26, 60, nullptr); return; }
+    // l'utente e' gia' passato ad altro (Alt+Tab, Start, un'app nuova): niente proposte
+    if (const HWND f = GetForegroundWindow(); f && std::find(gPropMesse.begin(), gPropMesse.end(), f) == gPropMesse.end()) {
+        logf("proposte: in primo piano c'e' %p, niente proposte", f); smettiProposte(); return;
+    }
+    std::vector<HWND> altre;
+    std::vector<std::pair<HWND, RECT>> visibili;
+    for (HWND h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {   // (dalla piu' in alto: la piu' recente)
+        if (!IsWindowVisible(h) || !finestraApp(h)) continue;
+        DWORD cl = 0; DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cl, sizeof(cl));
+        if (cl) { if (gLog) logf("proposte: esclusa %p (nascosta da Windows, %lu)", h, cl); continue; }   // (altro desktop virtuale)
+        if (RECT v{}; !IsIconic(h) && SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &v, sizeof(v)))) visibili.push_back({h, v});
+        if (std::find(gPropMesse.begin(), gPropMesse.end(), h) != gPropMesse.end()) continue;
+        if (const bool bordo = (GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME) != 0; !bordo || !livelloRaggiungibile(h)) {
+            if (gLog) logf("proposte: esclusa %p (%s)", h, bordo ? "elevata o non leggibile" : "misura fissa");
+            continue;
+        }
+        altre.push_back(h);
+    }
+    while (!gPropResto.empty()) {
+        const RECT z = gPropResto.front();
+        // gia' occupata: la finestra in cima, al centro della casella, e' proprio nella casella
+        const POINT c = {(z.left + z.right) / 2, (z.top + z.bottom) / 2};
+        const auto su = std::find_if(visibili.begin(), visibili.end(), [&](const auto& f) { return PtInRect(&f.second, c) != FALSE; });
+        if (su == visibili.end() || !vicini(su->second, z, 6)) break;
+        altre.erase(std::remove(altre.begin(), altre.end(), su->first), altre.end());
+        gPropResto.erase(gPropResto.begin());
+    }
+    if (gPropResto.empty() || altre.empty()) {
+        logf("proposte: niente (caselle libere %zu, altre finestre %zu)", gPropResto.size(), altre.size());
+        smettiProposte(); return;
+    }
+    RECT dock{};
+    if (gDockOk && IsWindowVisible(gDock.finestraVetro())) GetWindowRect(gDock.finestraVetro(), &dock);
+    const bool ok = gProposte.mostra(gPropResto.front(), gPropMon, altre, gDockOk ? gDock.finestraPiuBassa() : nullptr, dock);
+    logf("proposte: %zu finestre per la casella %ld,%ld-%ld,%ld (%d)", altre.size(), gPropResto.front().left, gPropResto.front().top,
+         gPropResto.front().right, gPropResto.front().bottom, (int)ok);
+    if (!ok) smettiProposte();
+}
+static void propostaScelta(HWND h) {
+    if (gPropResto.empty() || !IsWindow(h)) { smettiProposte(); return; }
+    const RECT z = gPropResto.front();
+    gPropResto.erase(gPropResto.begin()); gPropMesse.push_back(h);
+    logf("proposte: scelta %p%s", h, IsIconic(h) ? " (ridotta)" : "");
+    if (IsIconic(h)) {
+        // ridotta: la posizione normale diventa la casella e la si ripristina, cosi' il genio la porta subito li'.
+        // rcNormalPosition e' in coordinate dell'area di lavoro del suo schermo
+        WINDOWPLACEMENT wp{}; wp.length = sizeof(wp);
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        if (GetWindowPlacement(h, &wp) && GetMonitorInfoW(gPropMon, &mi)) {
+            const auto i = gInfo.find(h);
+            const LONG s = std::lround(7 * vetro::dpiMonitor(gPropMon));
+            const RECT b = i != gInfo.end() && i->second.bordiOk ? i->second.bordi : RECT{s, 0, s, s};
+            const LONG ox = mi.rcWork.left - mi.rcMonitor.left, oy = mi.rcWork.top - mi.rcMonitor.top;
+            wp.rcNormalPosition = {z.left - b.left - ox, z.top - b.top - oy, z.right + b.right - ox, z.bottom + b.bottom - oy};
+            // (come il ripristino qui sotto: insieme all'app se risponde, accodata se no. Accodata con il ripristino
+            // immediato poteva arrivare dopo, e la finestra appena tornata si riduceva di nuovo)
+            const bool pronta = risponde(h, 300);
+            wp.flags = pronta ? 0 : WPF_ASYNCWINDOWPLACEMENT; wp.showCmd = SW_SHOWMINNOACTIVE;
+            SetWindowPlacement(h, &wp);
+        }
+        // (ripristinaAltrui richiede se l'app risponde, apposta: se si sblocca nel mezzo torna subito, e l'app esegue
+        // prima la posizione accodata. Provato 5 su 5; accodando sempre tornava anche due secondi dopo)
+        if (ripristinaAltrui(h)) SetForegroundWindow(h);
+        gPropArrivo.h = h; gPropArrivo.z = z; gPropArrivo.t = ora();
+        SetTimer(gMessaggi, 27, 120, nullptr);
+    } else {
+        if (!SetForegroundWindow(h)) SwitchToThisWindow(h, TRUE);
+        affiancaInRett(h, false, z, "spazio rimasto");
+    }
+    if (!gPropResto.empty()) { gPropDa = ora(); SetTimer(gMessaggi, 26, 480, nullptr); }
+}
+// ridotta ripristinata: a posto? (misura minima dell'app, scala di un altro schermo): se no la si affianca come le altre
+static void controllaArrivo() {
+    const HWND h = gPropArrivo.h;
+    if (!h || !IsWindow(h) || ora() - gPropArrivo.t > 3) { KillTimer(gMessaggi, 27); gPropArrivo.h = nullptr; return; }
+    if (IsIconic(h) || animDi(h)) return;
+    KillTimer(gMessaggi, 27); gPropArrivo.h = nullptr;
+    RECT v{};
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &v, sizeof(v))) || vicini(v, gPropArrivo.z, 2)) return;
+    logf("proposte: %p ripristinata a %ld,%ld-%ld,%ld, si porta nella casella", h, v.left, v.top, v.right, v.bottom);
+    affiancaInRett(h, false, gPropArrivo.z, "spazio rimasto");
 }
 
 // ---- riquadro dei layout (affianca::Riquadro) ----
-static affianca::Riquadro gAffRiquadro;
 static bool livelloRaggiungibile(HWND h);
 static HWND gIngrH = nullptr;      // finestra col mouse sopra il tasto ingrandisci
 static RECT gIngrTasto{};          // il tasto (schermo)
@@ -1964,7 +2160,7 @@ static void aggiornaAffiancamento() {
     // trascinamento (R20261121-001054-S15). Non riuscito: si riprova alla prossima applicazione delle impostazioni
     if (vuole) { gAffAttivo = affianca::spegniSnap(); if (gAffAttivo) gAffAnteprima.prepara(); return; }
     gAffAttivo = false;
-    { affianca::rimettiSnap(); gAffAnteprima.subito(); gAffRiquadro.chiudi(); gAffH = nullptr; KillTimer(gMessaggi, 24); }
+    { affianca::rimettiSnap(); gAffAnteprima.subito(); gAffRiquadro.chiudi(); smettiProposte(); KillTimer(gMessaggi, 27); gPropArrivo.h = nullptr; gAffH = nullptr; gAffSuCasella = false; KillTimer(gMessaggi, 24); }
 }
 
 static void suFineSpostamento(HWND h) {
@@ -3877,6 +4073,7 @@ static void aggiornaFgZoom() {
 
 // Win+Su / Win+Giu trattenuti dal gancio (wParam: comando, lParam: finestra)
 static void suZoomTasto(UINT comando, HWND h) {
+    smettiProposte(); lasciaArrivo(h);
     if (!IsWindow(h)) return;
     InfoFinestra* i = traccia(h);
     if (i && leggiRettangoli(h, *i) && !animDi(h) && preparaZoom(h, *i, true, comando == SC_MAXIMIZE ? "Win+Su" : "Win+Giu")) {
@@ -3910,6 +4107,7 @@ static void suSinistro(WPARAM w, POINT pt) {
     if (w & 4) { logf("clic trattenuti rimandati dal gancio (scaduti)"); return; }
     if (w & 8) { logf("clic trattenuti: SendInput ne ha messi solo %d", (int)(LPARAM)pt.x); return; }
     const bool giu = (w & 1) != 0, trattenuto = (w & 2) != 0;
+    if (giu) { gPremuto = pt; gPremutoT = ora(); gPremutoH = nullptr; }
     if (trattenuto) logf("clic trattenuti: %s in %ld,%ld%s", giu ? "pressione" : "rilascio", pt.x, pt.y, (w & 64) ? " (il cursore era rimasto indietro)" : "");
     if (!giu) {
         // rilascio: da qui la preparazione aspetta il cambio di misura per poco (vedi il passo)
@@ -3948,7 +4146,10 @@ static void suSinistro(WPARAM w, POINT pt) {
     InfoFinestra* i = traccia(h);
     if (!i || !leggiRettangoli(h, *i)) return;
     const double sc = scalaFinestra(h);
-    if (!PtInRect(&i->visibile, pt) || pt.y > i->visibile.top + (LONG)(56 * sc)) return;
+    // (fuori dal rettangolo visibile: il bordo per ridimensionare. Lo si segna, se no affiancaInizio rifarebbe l'hit test
+    // li' con la finestra gia' allargata, e un ridimensionamento veloce passerebbe per uno spostamento; N4)
+    if (!PtInRect(&i->visibile, pt)) { gPremutoH = h; gPremutoColpo = HTBORDER; return; }
+    if (pt.y > i->visibile.top + (LONG)(56 * sc)) return;
     gUltimaPressione = h;
     if (Anim* a = animDi(h); a && a->zoomAtteso) {
         if (a->coprire || a->chiudi) return;
@@ -3966,6 +4167,7 @@ static void suSinistro(WPARAM w, POINT pt) {
         }
     }
     if (gLog) logf("pressione sulla barra di %p a %ld,%ld: hit test %d", h, pt.x, pt.y, (int)colpo);
+    gPremutoH = h; gPremutoColpo = colpo;
     bool ingrandisci = colpo == HTMAXBUTTON;
     if (!ingrandisci && colpo != HTCLIENT) {
         // barre classiche: il rettangolo del tasto disegnato da DWM. Il loro hit test sui tasti di Windows 11 risponde
@@ -4351,7 +4553,7 @@ static void gestisciEvento(DWORD ev, HWND h) {
         case EVENT_SYSTEM_MOVESIZEEND:
         {
             // (lasciata in una casella: la finestra deve ancora andarci, il dock si ricontrolla quando arriva)
-            const bool casella = h == gAffH && gAffZona != affianca::NESSUNA;
+            const bool casella = h == gAffH && (gAffZona != affianca::NESSUNA || gAffSuCasella);
             suFineSpostamento(h); affiancaFine(h);   // (dopo: gelatina lasciata, preparaZoom ne prende il posto)
             if (gDockOk && !casella) gDock.controllaFinestre();   // (fermo durante il trascinamento)
             break;
@@ -5376,8 +5578,12 @@ static void desktopDaTasto() {
 
 // Angolo in alto a sinistra dello schermo principale: col mouse fermo li' (e nessun tasto premuto) si apre la
 // panoramica. Si riarma quando il mouse se ne va.
+static bool nellAngolo(POINT pt) {
+    const RECT s = vetro::areaPrimaria();
+    return pt.x <= s.left + 1 && pt.y <= s.top + 1 && pt.x >= s.left - 1 && pt.y >= s.top - 1;
+}
 static void controllaAngolo() {
-    static int fermo = 0; static bool armato = true;
+    static int fermo = 0; bool& armato = gAngoloArmato;
     if (!impostazioni::valori().angolo || !gLauncherTasto || gPanoramica.aperta()) { fermo = 0; return; }
     // Con la richiesta di amministratore (UAC) o lo schermo bloccato lo schermo e' di un altro desktop: GetCursorPos
     // risponde "accesso negato" e non scrive il punto. Prima si usava lo stesso, e un punto rimasto a 0,0 era proprio
@@ -5387,10 +5593,11 @@ static void controllaAngolo() {
         if (armato) logf("angolo: mouse non leggibile (altro desktop, errore %lu), disarmato", GetLastError());
         fermo = 0; armato = false; return;
     }
-    const RECT s = vetro::areaPrimaria();
-    const bool dentro = pt.x <= s.left + 1 && pt.y <= s.top + 1 && pt.x >= s.left - 1 && pt.y >= s.top - 1;
-    if (!dentro) { fermo = 0; armato = true; return; }
-    if (!armato || (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) return;
+    if (!nellAngolo(pt)) { fermo = 0; armato = true; return; }
+    // arrivato nell'angolo trascinando: lasciato il tasto il mouse e' ancora li', ma non e' una richiesta. La panoramica
+    // copriva le finestre proposte dopo un affiancamento nel quarto in alto a sinistra (PC AMD, 5 volte su 5)
+    if ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) { fermo = 0; armato = false; return; }
+    if (!armato) return;
     if (++fermo >= 2) { fermo = 0; armato = false; PostMessageW(gMessaggi, WM_PANORAMICA, 0, 0); }
 }
 
@@ -5520,6 +5727,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             }
             return 0;
         case WM_DISPLAYCHANGE:
+            smettiProposte(); KillTimer(gMessaggi, 27); gPropArrivo.h = nullptr;   // (caselle di schermi che possono non esserci piu')
             aggiornaOrigine(); if (gGenioOk) gGenio.aggiornaSchermo();
             ritmo::rileggi();   // (frequenze e uscite degli schermi: ne e' arrivato o andato uno, o e' cambiata una frequenza)
             SetTimer(h, 12, 800, nullptr);   // la scala nuova si legge quando Windows ha finito di cambiarla
@@ -5692,6 +5900,8 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == 13) { gBattito = GetTickCount64(); return 0; }   // battito per l'hook della tastiera (uiViva)
             if (w == 24) { affiancaPasso(); return 0; }   // trascinamento: casella sotto il mouse e anteprima
+            if (w == 26) { proponiPasso(); return 0; }    // finestre per lo spazio rimasto dopo un affiancamento
+            if (w == 27) { controllaArrivo(); return 0; }
             if (w == 25) { staccaPasso(); return 0; }     // stacco dall'ingrandita trascinata dalla barra
             if (w == 21) { KillTimer(h, 21); if (impostazioni::valori().aggiornamenti) controllaAggiornamenti(); return 0; }
             if (w == 23) { KillTimer(h, 23); if (gAggProva) logf("aggiornamenti: prova, niente riavvio"); else riavvia("aggiornamento installato"); return 0; }
@@ -6527,7 +6737,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gImpostazioni.elencoNascoste = [] { return gDockOk ? gDock.elencoNascoste() : std::vector<std::pair<std::wstring, std::wstring>>{}; };
     gImpostazioni.mostraNascosta = [](const std::wstring& c) { if (gDockOk) gDock.mostraAppNascosta(c); };
     affianca::registro() = [](const char* s) { logf("%s", s); };   // (prima di applicaImpostazioni, che spegne lo Snap)
-    gAffRiquadro.scelto = [](HWND h, const RECT& z, HMONITOR) { logf("affianca %p: casella dal riquadro dei layout", h); affiancaInRett(h, false, z, "riquadro dei layout"); };
+    gAffRiquadro.scelto = [](HWND h, const RECT& z, HMONITOR m, const std::vector<RECT>& resto) {
+        logf("affianca %p: casella dal riquadro dei layout", h);
+        affiancaInRett(h, false, z, "riquadro dei layout"); proponiResto(h, resto, m);
+    };
+    gProposte.registro = [](const char* s) { logf("%s", s); };
+    gProposte.scelta = propostaScelta;
+    gProposte.chiuse = smettiProposte;
+    gProposte.valida = disposizioneValida;
+    // ultima foto delle finestre ridotte, per le anteprime del dock e le proposte (issue #79)
+    anteprime::fotoRidotta() = [](HWND h, int lato, std::vector<UINT>& px, int& w, int& a) {
+        const auto f = gFoto.find(h);
+        return gGenioOk && f != gFoto.end() && gGenio.leggiPiccola(f->second, lato, px, w, a);
+    };
     applicaImpostazioni();
     // banner di FluidWin spenti: quelli di Windows tornano com'erano anche se l'ultima chiusura e' stata brusca
     // (FluidWin e guardiano chiusi insieme, per esempio togliendo la corrente)

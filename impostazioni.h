@@ -67,6 +67,7 @@ struct Valori {
     bool dockAnteprime = true;    // anteprime delle finestre col mouse fermo su un'icona del dock (issue #24)
     bool aggiornamenti = true;    // all'avvio chiede a GitHub se c'e' una versione nuova (aggiorna.h)
     bool affianca = true;         // affiancamento di FluidWin al posto dello Snap di Windows (affianca.h)
+    bool proponi = true;          // dopo un affiancamento propone le finestre per lo spazio rimasto (proposte.h)
     int lingua = 0;               // lingua dell'interfaccia (testi::Lingua, 0..N_LINGUE-1)
     std::wstring cursore;         // pacchetto di cursori di FluidWin in uso ("" = quelli di Windows; vedi cursori.h)
 };
@@ -173,7 +174,7 @@ inline void carica() {
     v.dockGiochi = leggiDword(L"DockGiochi", 0);
     v.dockAnteprime = leggiDword(L"DockAnteprime", 1);
     v.aggiornamenti = leggiDword(L"Aggiornamenti", 1);
-    v.affianca = leggiDword(L"Affiancamento", 1);
+    v.affianca = leggiDword(L"Affiancamento", 1); v.proponi = leggiDword(L"AffiancamentoProposte", 1);
     { const DWORD l = leggiDword(L"Lingua", (DWORD)testi::predefinita()); v.lingua = l < (DWORD)testi::N_LINGUE ? (int)l : testi::INGLESE; }
     testi::lingua() = v.lingua;
     v.cursore = leggiTesto(L"Cursore");
@@ -198,7 +199,7 @@ inline void salva() {
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
     scriviDword(L"DockIcone", (DWORD)v.dockIcone); scriviDword(L"DockColore", v.dockColore);
     scriviDword(L"DockDistanza", (DWORD)v.dockDistanza);
-    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca);
+    scriviDword(L"DockSpazio", v.dockSpazio); scriviDword(L"DockAltriSchermi", v.dockSchermi); scriviDword(L"DockGiochi", v.dockGiochi); scriviDword(L"DockAnteprime", v.dockAnteprime); scriviDword(L"Aggiornamenti", v.aggiornamenti); scriviDword(L"Affiancamento", v.affianca); scriviDword(L"AffiancamentoProposte", v.proponi);
     scriviTesto(L"Cursore", v.cursore);
 }
 
@@ -569,6 +570,8 @@ private:
          L"La finestra si rimpicciolisce e svanisce sul posto", L"The window shrinks and fades away in place", &Valori::chiusura, S_ANIMAZIONI},
         {L"Affiancamento di FluidWin", L"FluidWin snapping",
          L"Bordi dello schermo e Win+frecce, al posto dello Snap di Windows", L"Screen edges and Win+arrows, instead of Windows Snap", &Valori::affianca, S_ANIMAZIONI},
+        {L"Riempi lo spazio rimasto", L"Fill the remaining space",
+         L"Dopo un affiancamento propone le altre finestre", L"After snapping, suggests your other windows", &Valori::proponi, S_ANIMAZIONI},
         {L"Onda di luce della ricerca", L"Search light wave",
          L"I bordi dello schermo si accendono di colori", L"The edges of the screen light up with color", &Valori::onda, S_ANIMAZIONI},
         {L"Notch", L"Notch",

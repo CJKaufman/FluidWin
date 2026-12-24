@@ -29,7 +29,7 @@ FluidWin is a free, open-source desktop layer that reimagines how you launch app
 
 Portable · No admin rights · No changes to Windows system files
 
-[How to try it](#how-to-try-it) · [How to quit](#how-to-close-it) · [What's new in 1.6.2](#whats-new-in-162)
+[How to try it](#how-to-try-it) · [How to quit](#how-to-close-it) · [What's new in 1.6.3](#whats-new-in-163)
 
 <p align="center">
   <img src="docs/gif/genio.gif" width="560" alt="A window minimizing into the dock and coming back out">
@@ -129,6 +129,9 @@ to pull it away, or double-click the title bar to restore it. FluidWin's snappin
 FluidWin is open (you can switch back in the settings, **Animations**). Apps started as administrator can't be snapped by
 FluidWin.
 
+While you drag, rest at the top edge for a moment to choose from the same layouts. After you snap a window, the free
+space shows your other windows: click one to fill it, or press **Esc** to leave it empty.
+
 ### Custom cursors
 
 Drop a cursor pack (a `.zip`, `.rar` or `.7z`, like the ones you find on DeviantArt) into the **Cursor** section of
@@ -146,23 +149,17 @@ language (nine of them), the shape of the corners, how the dock glass looks, and
 
 ...and a lot more.
 
-## What's new in 1.6.2
+## What's new in 1.6.3
 
-Smoother on computers with two graphics cards, safer clicks and keys during animations, and fixes reported on GitHub.
+Snapping now helps you fill the whole screen (#79).
 
-- **Two graphics cards:** when each card drives its own screens, the genie and the jelly are drawn by the card of the
-  screen they are on, so minimizing and dragging stay smooth on both. Laptops with two cards draw on the card of
-  their screen.
-- **Win+D with the genie:** Show desktop now minimizes and restores every window with the animation (#56).
-- **Alt+Tab shows windows from every screen** (#69).
-- **Safer clicks and keys:** the ones held back for an instant during an animation are sent in the right order, and
-  never twice.
-- **Updates:** **Download** now fetches only `FluidWin.exe` from the official release and checks it. FluidWin
-  restarts only when you click **Restart now**.
-- **Polish**, the ninth language (#66), and BBC News Türkçe as a news source (#31).
-- **Smaller fixes:** the overview no longer opens by itself after a UAC prompt (#65). Opened from the corner, it now
-  responds to Esc, the arrows and Enter. The notification list scrolls with the mouse wheel, and pinned Store apps
-  open correctly (these three by CJKaufman, thank you). Animations are smoother with the NVIDIA app installed.
+- **Fill the remaining space:** after you snap a window, the free space shows your other windows. Click one and it
+  takes its place, then the next space gets its turn. You can turn this off in the settings, **Animations**.
+- **Layouts while dragging:** rest at the top edge of the screen for a moment to choose halves, thirds or quarters.
+  The edge between two screens now works too.
+- **Previews of minimized windows** show the last picture of the window, when FluidWin's animation minimized it.
+- **Fixes:** quick drags to the top edge snap reliably, **Esc** cancels a snap while you drag, and the overview no
+  longer opens after you snap a window into the top-left corner.
 
 > If animations look capped at 60 fps on an NVIDIA card, check **Max Frame Rate** in the NVIDIA Control Panel, under
 > **Manage 3D settings**.

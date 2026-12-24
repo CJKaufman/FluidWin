@@ -17,7 +17,7 @@ FluidWin; uygulamaları başlatma, pencereleri yönetme ve Windows 11'i kullanma
 
 Taşınabilir · Yönetici izni gerekmez · Windows sistem dosyalarını değiştirmez
 
-[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.2'deki yenilikler](#162deki-yenilikler)
+[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.3'teki yenilikler](#163teki-yenilikler)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Dock'a küçülen ve oradan geri çıkan bir pencere">
@@ -92,6 +92,8 @@ Masaüstünde ve Dosya Gezgini'nde sağ tık menüsü her şeyi tek bir yerde to
 
 Bir pencereyi büyütmek için ekranın üst kenarına, ekranın yarısını kaplaması için sol veya sağ kenara, dörtte birini kaplaması için köşeye sürükleyin. Cam önizleme pencerenin nereye gideceğini gösterir; pencere kayarak yerine oturur. Klavyeden **Win+Sol** ve **Win+Sağ** aynı işi yapar. Düzen seçmek için fareyi büyütme düğmesinin üzerinde bekletin veya **Win+Z** tuşlarına basın: iki yarım, üçte iki ve üçte bir, üç sütun veya dört çeyrek. Büyütülmüş pencereyi yerinden almak için başlık çubuğundan sürükleyin ya da eski boyutuna döndürmek için başlık çubuğuna çift tıklayın. FluidWin'in pencere yerleştirmesi, yalnızca uygulama açıkken Windows'unkinin yerini alır; ayarlardaki **Animasyonlar** bölümünden Windows'unkine dönebilirsiniz. Yönetici olarak başlatılan uygulamaların pencerelerini FluidWin yerleştiremez.
 
+Sürüklerken aynı düzenler arasından seçmek için üst kenarda kısa bir an bekleyin. Bir pencereyi yerleştirdikten sonra boş alan diğer pencerelerinizi gösterir: Alanı doldurmak için birine tıklayın veya boş bırakmak için **Esc** tuşuna basın.
+
 ### Özel imleçler
 
 Bir imleç paketini (DeviantArt'takiler gibi bir `.zip`, `.rar` veya `.7z`) ayarların **İmleç** bölümüne sürükleyip bırakın. FluidWin hangi imlecin nerede kullanılacağını belirler ve açık olduğu sürece onları kullanır. FluidWin'i kapattığınızda Windows imleçleriniz geri gelir. Windows ayarlarının özel imleçleri uygulamadığı Windows derlemelerinde de çalışır.
@@ -106,17 +108,14 @@ Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Do
 
 ...ve çok daha fazlası.
 
-## 1.6.2'deki yenilikler
+## 1.6.3'teki yenilikler
 
-İki ekran kartlı bilgisayarlarda daha akıcı, animasyonlar sırasında daha güvenli tıklamalar ve tuşlar, ayrıca GitHub'da bildirilen düzeltmeler.
+Pencere yerleştirme artık tüm ekranı doldurmanıza yardımcı oluyor (#79).
 
-- **İki ekran kartı:** Her kartın kendi ekranları olduğunda cin ve jöle efektlerini, bulundukları ekranın kartı çizer; böylece küçültme ve sürükleme iki ekranda da akıcı kalır. İki kartlı dizüstü bilgisayarlar kendi ekranlarının kartıyla çizer.
-- **Cin efektiyle Win+D:** Masaüstünü göster artık her pencereyi animasyonla küçültüp geri getiriyor (#56).
-- **Alt+Tab tüm ekranlardaki pencereleri gösteriyor** (#69).
-- **Daha güvenli tıklamalar ve tuşlar:** Bir animasyon sırasında kısa bir an bekletilenler doğru sırayla gider, asla iki kez gitmez.
-- **Güncellemeler:** **İndir** artık resmi sürümden yalnızca `FluidWin.exe` dosyasını alıyor ve denetliyor. FluidWin yalnızca **Şimdi yeniden başlat** düğmesine tıkladığınızda yeniden başlar.
-- Dokuzuncu dil olarak **Lehçe** (#66) ve haber kaynağı olarak BBC News Türkçe (#31).
-- **Küçük düzeltmeler:** Genel görünüm bir UAC isteğinden sonra artık kendiliğinden açılmıyor (#65). Köşeden açıldığında artık Esc, ok tuşları ve Enter'a yanıt veriyor. Bildirim listesi fare tekerleğiyle kayıyor ve sabitlenmiş Store uygulamaları doğru açılıyor (bu üçü CJKaufman'dan, teşekkürler). NVIDIA uygulaması yüklüyken animasyonlar daha akıcı.
+- **Kalan alanı doldur:** Bir pencereyi yerleştirdikten sonra boş alan diğer pencerelerinizi gösterir. Birine tıkladığınızda oraya yerleşir, ardından sıradaki boş alana geçilir. Bunu ayarlardaki **Animasyonlar** bölümünden kapatabilirsiniz.
+- **Sürüklerken düzenler:** Yarım, üçte bir veya çeyrek seçmek için ekranın üst kenarında kısa bir an bekleyin. Artık iki ekran arasındaki kenar da çalışıyor.
+- **Simge durumuna küçültülmüş pencerelerin önizlemeleri**, pencere FluidWin animasyonuyla küçültüldüyse son görüntüsünü gösterir.
+- **Düzeltmeler:** Üst kenara hızlı sürükleme artık her zaman çalışıyor, sürüklerken **Esc** yerleştirmeyi iptal ediyor ve bir pencereyi sol üst köşeye yerleştirdikten sonra genel görünüm artık açılmıyor.
 
 > NVIDIA kartla animasyonlar 60 fps ile sınırlı görünüyorsa NVIDIA Denetim Masası'nda **3D ayarlarını yönet** altındaki **Maksimum kare hızı** ayarını kontrol edin.
 

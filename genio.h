@@ -883,6 +883,31 @@ public:
         return true;
     }
 
+    // I pixel di una foto rimpicciolita (BGRA opaco), per chi disegna con Direct2D: il livello piu' piccolo che non scende
+    // sotto 'lato' px. Le foto delle finestre ridotte hanno gia' le mipmap: si copia e si legge solo quel livello
+    bool leggiPiccola(const Immagine& src, int lato, std::vector<UINT>& px, int& w, int& h) {
+        if (!src.tex || !ctx || perso) return false;
+        D3D11_TEXTURE2D_DESC td{}; src.tex->GetDesc(&td);
+        UINT liv = 0;
+        while (liv + 1 < td.MipLevels && (int)std::max(td.Width >> (liv + 1), td.Height >> (liv + 1)) >= lato) liv++;
+        const UINT lw = std::max(1u, td.Width >> liv), lh = std::max(1u, td.Height >> liv);
+        td.Width = lw; td.Height = lh; td.MipLevels = 1; td.ArraySize = 1; td.Usage = D3D11_USAGE_STAGING;
+        td.BindFlags = 0; td.MiscFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* st = nullptr;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &st)) || !st) return false;
+        ctx->CopySubresourceRegion(st, 0, 0, 0, 0, src.tex, liv, nullptr);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        const bool ok = SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m));
+        if (ok) {
+            px.resize((size_t)lw * lh);
+            for (UINT y = 0; y < lh; y++) memcpy(px.data() + (size_t)y * lw, (const BYTE*)m.pData + (size_t)y * m.RowPitch, (size_t)lw * 4);
+            ctx->Unmap(st, 0);
+            w = (int)lw; h = (int)lh;
+        }
+        st->Release();
+        return ok;
+    }
+
     // dopo aver cambiato il livello principale di un'immagine: si rifanno quelli piu' piccoli (rimpicciolita resta morbida)
     void rifaiMips(Immagine& i) { if (i.srv) ctx->GenerateMips(i.srv); }
 

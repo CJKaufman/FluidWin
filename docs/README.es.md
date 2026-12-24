@@ -17,7 +17,7 @@ FluidWin es una capa de escritorio gratuita y de código abierto que cambia la f
 
 Portable · Sin permisos de administrador · Sin cambios en los archivos del sistema de Windows
 
-[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.2](#novedades-de-la-versión-162)
+[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.3](#novedades-de-la-versión-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Una ventana se minimiza en el dock y vuelve a salir de él">
@@ -92,6 +92,8 @@ En el escritorio y en el Explorador de archivos, el menú del botón derecho re�
 
 Arrastra una ventana al borde superior de la pantalla para maximizarla, al borde izquierdo o derecho para que ocupe la mitad, o a una esquina para que ocupe un cuarto. Una vista previa de cristal te muestra dónde quedará y la ventana se desliza hasta su sitio. **Win+Flecha izquierda** y **Win+Flecha derecha** hacen lo mismo desde el teclado. Deja el puntero sobre el botón de maximizar (o pulsa **Win+Z**) para elegir una distribución: dos mitades, dos tercios y un tercio, tres columnas o cuatro cuadrantes. Arrastra una ventana maximizada por la barra de título para sacarla de su sitio, o haz doble clic en la barra de título para restaurarla. El acoplamiento de FluidWin solo sustituye al de Windows mientras FluidWin está abierto (puedes volver al original en **Animaciones**, dentro de los ajustes). FluidWin no puede acoplar las ventanas de las aplicaciones que se ejecutan como administrador.
 
+Mientras arrastras, detente un momento en el borde superior para elegir entre las mismas distribuciones. Después de acoplar una ventana, el espacio libre muestra las demás: haz clic en una para llenarlo o pulsa **Esc** para dejarlo vacío.
+
 ### Cursores personalizados
 
 Suelta un paquete de cursores (un `.zip`, `.rar` o `.7z`, como los que encuentras en DeviantArt) en la sección **Cursor** de los ajustes. FluidWin identifica qué cursor corresponde a cada función y los aplica mientras está abierto. Al cerrarlo, vuelven los cursores de Windows. También funciona en versiones de Windows en las que los ajustes del sistema no aplican los cursores personalizados.
@@ -106,17 +108,14 @@ Puedes activar o desactivar cada función desde los ajustes, organizados en secc
 
 …y mucho más.
 
-## Novedades de la versión 1.6.2
+## Novedades de la versión 1.6.3
 
-Más fluido en equipos con dos tarjetas gráficas, clics y teclas más seguros durante las animaciones y las correcciones reportadas en GitHub.
+El acoplamiento ahora te ayuda a llenar toda la pantalla (#79).
 
-- **Dos tarjetas gráficas:** cuando cada tarjeta tiene sus propias pantallas, el genio y la gelatina los dibuja la tarjeta de la pantalla en la que están, así que minimizar y arrastrar siguen siendo fluidos en las dos. Los portátiles con dos tarjetas dibujan con la de su pantalla.
-- **Win+D con el genio:** Mostrar escritorio ahora minimiza y restaura cada ventana con la animación (#56).
-- **Alt+Tab muestra las ventanas de todas las pantallas** (#69).
-- **Clics y teclas más seguros:** los que se retienen un instante durante una animación llegan en el orden correcto, y nunca dos veces.
-- **Actualizaciones:** **Descargar** ahora obtiene solo `FluidWin.exe` de la versión oficial y lo comprueba. FluidWin se reinicia solo cuando pulsas **Reiniciar ahora**.
-- **Polaco**, el noveno idioma (#66), y BBC News Türkçe como fuente de noticias (#31).
-- **Correcciones menores:** la vista general ya no se abre sola después de una solicitud de UAC (#65). Abierta desde la esquina, ahora responde a Esc, a las flechas y a Intro. La lista de notificaciones se desplaza con la rueda del ratón y las apps de la Store ancladas se abren bien (estas tres son de CJKaufman, gracias). Animaciones más fluidas con la app de NVIDIA instalada.
+- **Llenar el espacio restante:** después de acoplar una ventana, el espacio libre muestra las demás. Haz clic en una y ocupará su sitio; luego le toca al siguiente espacio. Puedes desactivarlo en **Animaciones**, dentro de los ajustes.
+- **Distribuciones al arrastrar:** detente un momento en el borde superior de la pantalla para elegir mitades, tercios o cuartos. Ahora también funciona el borde entre dos pantallas.
+- **Las vistas previas de las ventanas minimizadas** muestran la última imagen de la ventana, si se minimizó con la animación de FluidWin.
+- **Correcciones:** los arrastres rápidos al borde superior acoplan siempre, **Esc** cancela el acoplamiento mientras arrastras y la vista general ya no se abre después de acoplar una ventana en la esquina superior izquierda.
 
 > Si con una tarjeta NVIDIA las animaciones parecen limitadas a 60 fps, revisa **Velocidad máxima de fotogramas** en el Panel de control de NVIDIA, en **Administrar la configuración 3D**.
 

@@ -17,7 +17,7 @@ O FluidWin é uma camada gratuita e de código aberto para a área de trabalho q
 
 Portátil · Sem privilégios de administrador · Sem alterações nos arquivos de sistema do Windows
 
-[Como experimentar](#como-experimentar) · [Como fechar](#como-fechar) · [Novidades da versão 1.6.2](#novidades-da-versão-162)
+[Como experimentar](#como-experimentar) · [Como fechar](#como-fechar) · [Novidades da versão 1.6.3](#novidades-da-versão-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Uma janela sendo minimizada no dock e saindo dele novamente">
@@ -119,6 +119,9 @@ janela maximizada pela barra de título para tirá-la do lugar ou dê dois cliqu
 O encaixe do FluidWin substitui o do Windows apenas enquanto o FluidWin está aberto (você pode voltar ao modo do Windows
 em **Animações**, nas configurações). O FluidWin não encaixa aplicativos executados como administrador.
 
+Ao arrastar, pare um instante na borda superior para escolher entre os mesmos layouts. Depois de encaixar uma
+janela, o espaço livre mostra as outras: clique em uma para preenchê-lo ou pressione **Esc** para deixá-lo vazio.
+
 ### Cursores personalizados
 
 Arraste um pacote de cursores (um arquivo `.zip`, `.rar` ou `.7z`, como os que você encontra no DeviantArt) para a
@@ -137,24 +140,18 @@ idioma (são nove), o formato dos cantos, a aparência do vidro do dock e um dos
 
 ...e muito mais.
 
-## Novidades da versão 1.6.2
+## Novidades da versão 1.6.3
 
-Mais fluido em computadores com duas placas de vídeo, cliques e teclas mais seguros durante as animações e as correções
-relatadas no GitHub.
+O encaixe agora ajuda você a preencher a tela inteira (#79).
 
-- **Duas placas de vídeo:** quando cada placa tem suas próprias telas, o gênio e a gelatina são desenhados pela placa
-  da tela em que estão, então minimizar e arrastar continuam fluidos nas duas. Notebooks com duas placas desenham com
-  a da sua tela.
-- **Win+D com o gênio:** Mostrar área de trabalho agora minimiza e restaura cada janela com a animação (#56).
-- **Alt+Tab mostra as janelas de todas as telas** (#69).
-- **Cliques e teclas mais seguros:** os que ficam retidos por um instante durante uma animação chegam na ordem certa,
-  e nunca duas vezes.
-- **Atualizações:** **Baixar** agora pega só o `FluidWin.exe` da versão oficial e o verifica. O FluidWin só reinicia
-  quando você clica em **Reiniciar agora**.
-- **Polonês**, o nono idioma (#66), e BBC News Türkçe como fonte de notícias (#31).
-- **Correções menores:** a visão geral não abre mais sozinha depois de um pedido do UAC (#65). Aberta pelo canto,
-  agora responde a Esc, às setas e a Enter. A lista de notificações rola com a roda do mouse e os apps da Store fixados
-  abrem corretamente (estes três do CJKaufman, obrigado). Animações mais fluidas com o app da NVIDIA instalado.
+- **Preencher o espaço restante:** depois de encaixar uma janela, o espaço livre mostra as outras. Clique em uma e
+  ela ocupa o lugar; depois é a vez do próximo espaço. Você pode desativar isso em **Animações**, nas configurações.
+- **Layouts ao arrastar:** pare um instante na borda superior da tela para escolher metades, terços ou quartos. A
+  borda entre duas telas agora também funciona.
+- **As prévias das janelas minimizadas** mostram a última imagem da janela, se ela foi minimizada com a animação do
+  FluidWin.
+- **Correções:** arrastar rápido até a borda superior agora sempre encaixa, **Esc** cancela o encaixe enquanto você
+  arrasta e a visão geral não abre mais depois de encaixar uma janela no canto superior esquerdo.
 
 > Se as animações parecerem limitadas a 60 fps com uma placa NVIDIA, verifique **Taxa máxima de quadros** no Painel de
 > controle da NVIDIA, em **Gerenciar as configurações 3D**.

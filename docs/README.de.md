@@ -17,7 +17,7 @@ FluidWin ist eine kostenlose Open-Source-Erweiterung für den Desktop. Sie gesta
 
 Portabel · Keine Administratorrechte nötig · Keine Änderungen an Windows-Systemdateien
 
-[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.2](#neu-in-162)
+[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.3](#neu-in-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Ein Fenster minimiert sich ins Dock und kommt wieder daraus hervor">
@@ -122,6 +122,10 @@ um die frühere Größe wiederherzustellen. Die Fensteranordnung von FluidWin er
 läuft. Unter **Animationen** in den Einstellungen kannst du wieder zur Windows-Funktion wechseln. Als Administrator
 gestartete Apps lassen sich mit FluidWin nicht auf diese Weise anordnen.
 
+Halte beim Ziehen kurz am oberen Rand an, um aus denselben Layouts zu wählen. Nach dem Anordnen eines Fensters zeigt
+der freie Platz deine anderen Fenster: Klicke auf eines, um ihn zu füllen, oder drücke **Esc**, um ihn leer zu
+lassen.
+
 ### Eigene Mauszeiger
 
 Ziehe ein Mauszeiger-Paket (eine `.zip`, `.rar` oder `.7z`, etwa von DeviantArt) in den Bereich **Mauszeiger**
@@ -141,26 +145,20 @@ FluidWin-Hintergrundbilder auswählen.
 
 … und vieles mehr.
 
-## Neu in 1.6.2
+## Neu in 1.6.3
 
-Flüssiger auf Computern mit zwei Grafikkarten, sicherere Klicks und Tasten während der Animationen und die auf GitHub
-gemeldeten Korrekturen.
+Die Fensteranordnung hilft dir jetzt, den ganzen Bildschirm zu füllen (#79).
 
-- **Zwei Grafikkarten:** Wenn jede Karte ihre eigenen Bildschirme hat, zeichnet die Karte des jeweiligen Bildschirms
-  den Genie-Effekt und das Wackeln, damit Minimieren und Ziehen auf beiden flüssig bleiben. Laptops mit zwei Karten
-  zeichnen mit der Karte ihres Bildschirms.
-- **Win+D mit dem Genie-Effekt:** „Desktop anzeigen“ minimiert und stellt jetzt jedes Fenster mit der Animation wieder
-  her (#56).
-- **Alt+Tab zeigt die Fenster aller Bildschirme** (#69).
-- **Sicherere Klicks und Tasten:** Was während einer Animation kurz zurückgehalten wird, kommt in der richtigen
-  Reihenfolge an, und nie doppelt.
-- **Updates:** **Herunterladen** holt jetzt nur `FluidWin.exe` aus dem offiziellen Release und prüft sie. FluidWin
-  startet nur neu, wenn du auf **Jetzt neu starten** klickst.
-- **Polnisch** als neunte Sprache (#66) und BBC News Türkçe als Nachrichtenquelle (#31).
-- **Kleinere Korrekturen:** Die Übersicht öffnet sich nach einer UAC-Abfrage nicht mehr von selbst (#65). Aus der Ecke
-  geöffnet, reagiert sie jetzt auf Esc, die Pfeiltasten und Enter. Die Benachrichtigungsliste scrollt mit dem
-  Mausrad, und angeheftete Store-Apps öffnen sich richtig (diese drei von CJKaufman, danke). Flüssigere Animationen,
-  wenn die NVIDIA-App installiert ist.
+- **Restlichen Platz füllen:** Nach dem Anordnen eines Fensters zeigt der freie Platz deine anderen Fenster. Klicke
+  auf eines, und es nimmt den Platz ein; danach ist der nächste freie Platz an der Reihe. Unter **Animationen** in
+  den Einstellungen kannst du das ausschalten.
+- **Layouts beim Ziehen:** Halte kurz am oberen Bildschirmrand an, um Hälften, Drittel oder Viertel zu wählen. Auch
+  der Rand zwischen zwei Bildschirmen funktioniert jetzt.
+- **Vorschauen minimierter Fenster** zeigen das letzte Bild des Fensters, wenn es mit der Animation von FluidWin
+  minimiert wurde.
+- **Korrekturen:** Schnelles Ziehen an den oberen Rand funktioniert jetzt zuverlässig, **Esc** bricht das Anordnen
+  beim Ziehen ab, und die Übersicht öffnet sich nicht mehr, nachdem du ein Fenster in der linken oberen Ecke
+  angeordnet hast.
 
 > Wenn die Animationen mit einer NVIDIA-Karte auf 60 fps begrenzt wirken, prüfe **Max. Bildfrequenz** in der
 > NVIDIA-Systemsteuerung unter **3D-Einstellungen verwalten**.

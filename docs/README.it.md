@@ -17,7 +17,7 @@ FluidWin è un'app gratuita e open source che si sovrappone al desktop di Window
 
 Portatile · Nessun diritto di amministratore · Nessuna modifica ai file di sistema di Windows
 
-[Come provarlo](#come-provarlo) · [Come chiuderlo](#come-chiuderlo) · [Novità della 1.6.2](#novità-della-162)
+[Come provarlo](#come-provarlo) · [Come chiuderlo](#come-chiuderlo) · [Novità della 1.6.3](#novità-della-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Una finestra si minimizza nel dock e poi ne riemerge">
@@ -92,6 +92,8 @@ Sul desktop e in Esplora file, il menu del tasto destro riunisce tutto in un pos
 
 Trascina una finestra sul bordo superiore per ingrandirla, sul bordo sinistro o destro per occupare metà schermo, o in un angolo per occuparne un quarto. Un'anteprima di vetro mostra dove andrà e la finestra scivola al suo posto. Da tastiera puoi fare lo stesso con **Win+Freccia sinistra** e **Win+Freccia destra**. Tieni il puntatore sul pulsante di ingrandimento (o premi **Win+Z**) per scegliere una disposizione: due metà, due terzi e un terzo, tre colonne o quattro riquadri. Trascina una finestra ingrandita dalla barra del titolo per staccarla o fai doppio clic sulla barra per ripristinarla. L'affiancamento di FluidWin sostituisce quello di Windows solo mentre FluidWin è aperto; puoi tornare a quello di Windows nelle impostazioni, alla voce **Animazioni**. FluidWin non può affiancare le app avviate come amministratore.
 
+Mentre trascini, fermati un attimo sul bordo superiore per scegliere fra le stesse disposizioni. Dopo aver affiancato una finestra, lo spazio libero mostra le altre: clicca quella che vuoi per riempirlo, o premi **Esc** per lasciarlo vuoto.
+
 ### Cursori personalizzati
 
 Trascina un pacchetto di cursori (un file `.zip`, `.rar` o `.7z`, come quelli su DeviantArt) nella sezione **Cursore** delle impostazioni: FluidWin riconosce dove va ogni cursore e lo usa finché rimane aperto. Quando esci, tornano i cursori di Windows. Funziona anche sulle versioni di Windows in cui le impostazioni di sistema non applicano i cursori personalizzati.
@@ -106,17 +108,14 @@ Puoi attivare o disattivare ogni funzione dalle impostazioni, suddivise in sempl
 
 …e molto altro.
 
-## Novità della 1.6.2
+## Novità della 1.6.3
 
-Più fluido sui computer con due schede video, clic e tasti più sicuri durante le animazioni e le correzioni segnalate su GitHub.
+L'affiancamento ora ti aiuta a riempire tutto lo schermo (#79).
 
-- **Due schede video:** quando ogni scheda ha i suoi schermi, il genio e la gelatina li disegna la scheda dello schermo dove si trovano, così riduzione e trascinamento restano fluidi su tutti e due. I portatili con due schede disegnano con quella del loro schermo.
-- **Win+D con il genio:** Mostra desktop ora riduce e rimette ogni finestra con l'animazione (#56).
-- **Alt+Tab mostra le finestre di tutti gli schermi** (#69).
-- **Clic e tasti più sicuri:** quelli trattenuti per un attimo durante un'animazione arrivano nell'ordine giusto, e mai due volte.
-- **Aggiornamenti:** **Scarica** ora prende solo `FluidWin.exe` dalla release ufficiale e lo controlla. FluidWin si riavvia solo quando premi **Riavvia ora**.
-- **Polacco**, la nona lingua (#66), e BBC News Türkçe tra le fonti delle notizie (#31).
-- **Correzioni minori:** la panoramica non si apre più da sola dopo una richiesta UAC (#65). Aperta dall'angolo, ora risponde a Esc, alle frecce e a Invio. L'elenco delle notifiche scorre con la rotella e le app dello Store fissate nel dock si aprono correttamente (queste tre di CJKaufman, grazie). Animazioni più fluide con l'app NVIDIA installata.
+- **Riempi lo spazio rimasto:** dopo aver affiancato una finestra, lo spazio libero mostra le altre. Cliccane una e va al suo posto, poi si passa allo spazio successivo. Si può spegnere nelle impostazioni, alla voce **Animazioni**.
+- **Disposizioni mentre trascini:** fermati un attimo sul bordo superiore dello schermo per scegliere metà, terzi o quarti. Ora funziona anche il bordo fra due schermi.
+- **Le anteprime delle finestre ridotte a icona** mostrano l'ultima immagine della finestra, se è stata ridotta con l'animazione di FluidWin.
+- **Correzioni:** trascinando in fretta sul bordo superiore l'affiancamento funziona sempre, **Esc** lo annulla mentre trascini e la panoramica non si apre più dopo aver affiancato una finestra nell'angolo in alto a sinistra.
 
 > Se con una scheda NVIDIA le animazioni sembrano ferme a 60 fps, controlla **Frequenza fotogrammi massima** nel Pannello di controllo NVIDIA, in **Gestisci impostazioni 3D**.
 

@@ -17,7 +17,7 @@ FluidWin est une surcouche de bureau gratuite et open source qui repense la faç
 
 Portable · Aucun droit administrateur requis · Aucune modification des fichiers système de Windows
 
-[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.2](#nouveautés-de-la-version-162)
+[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.3](#nouveautés-de-la-version-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Une fenêtre se réduit dans le dock, puis en ressort">
@@ -122,6 +122,10 @@ cette barre pour lui redonner sa taille précédente. L’ancrage de FluidWin ne
 FluidWin est ouvert. Vous pouvez revenir à l’ancrage de Windows dans les paramètres, sous **Animations**. FluidWin
 ne peut pas ancrer les applications lancées en tant qu’administrateur.
 
+Pendant le glisser, arrêtez-vous un instant sur le bord supérieur pour choisir parmi les mêmes dispositions. Après
+l’ancrage d’une fenêtre, l’espace libre affiche les autres : cliquez sur l’une d’elles pour le remplir, ou appuyez
+sur **Échap** pour le laisser vide.
+
 ### Curseurs personnalisés
 
 Déposez un pack de curseurs (un fichier `.zip`, `.rar` ou `.7z`, comme ceux que l’on trouve sur DeviantArt) dans
@@ -141,25 +145,20 @@ de FluidWin.
 
 … et bien d’autres choses.
 
-## Nouveautés de la version 1.6.2
+## Nouveautés de la version 1.6.3
 
-Plus fluide sur les ordinateurs à deux cartes graphiques, des clics et des touches plus sûrs pendant les animations, et
-les corrections signalées sur GitHub.
+L’ancrage vous aide maintenant à remplir tout l’écran (#79).
 
-- **Deux cartes graphiques :** quand chaque carte a ses propres écrans, le génie et la gelée sont dessinés par la carte
-  de l’écran où ils se trouvent, donc la réduction et le glisser restent fluides sur les deux. Les portables à deux
-  cartes dessinent avec celle de leur écran.
-- **Win+D avec le génie :** Afficher le bureau réduit et rétablit désormais chaque fenêtre avec l’animation (#56).
-- **Alt+Tab affiche les fenêtres de tous les écrans** (#69).
-- **Clics et touches plus sûrs :** ceux retenus un instant pendant une animation arrivent dans le bon ordre, et jamais
-  deux fois.
-- **Mises à jour :** **Télécharger** ne récupère plus que `FluidWin.exe` depuis la version officielle et le vérifie.
-  FluidWin ne redémarre que lorsque vous cliquez sur **Redémarrer maintenant**.
-- **Polonais**, la neuvième langue (#66), et BBC News Türkçe comme source d’actualités (#31).
-- **Petites corrections :** la vue d’ensemble ne s’ouvre plus toute seule après une demande UAC (#65). Ouverte depuis
-  le coin, elle répond maintenant à Échap, aux flèches et à Entrée. La liste des notifications défile avec la molette
-  et les applications du Store épinglées s’ouvrent correctement (ces trois-là par CJKaufman, merci). Animations plus
-  fluides avec l’application NVIDIA installée.
+- **Remplir l’espace restant :** après l’ancrage d’une fenêtre, l’espace libre affiche les autres. Cliquez sur l’une
+  d’elles et elle prend sa place, puis c’est au tour de l’espace suivant. Vous pouvez désactiver cette option dans
+  les paramètres, sous **Animations**.
+- **Dispositions pendant le glisser :** arrêtez-vous un instant sur le bord supérieur de l’écran pour choisir des
+  moitiés, des tiers ou des quarts. Le bord entre deux écrans fonctionne maintenant aussi.
+- **Les aperçus des fenêtres réduites** montrent la dernière image de la fenêtre, si elle a été réduite avec
+  l’animation de FluidWin.
+- **Corrections :** un glisser rapide vers le bord supérieur ancre toujours la fenêtre, **Échap** annule l’ancrage
+  pendant le glisser et la vue d’ensemble ne s’ouvre plus après l’ancrage d’une fenêtre dans le coin supérieur
+  gauche.
 
 > Si les animations semblent limitées à 60 fps avec une carte NVIDIA, vérifiez **Fréquence d’images maximale** dans le
 > Panneau de configuration NVIDIA, sous **Gérer les paramètres 3D**.
