@@ -12,6 +12,16 @@ inline constexpr const wchar_t* RIGHE[][8] = {
      L"Segure Alt e arraste o dock para outra borda da tela", L"اضغط Alt مع الاستمرار واسحب الشريط إلى حافة أخرى من الشاشة", L"Alt tuşunu basılı tutup dock'u ekranın başka bir kenarına sürükleyin", L"Przytrzymaj Alt i przeciągnij dock do innej krawędzi ekranu"},
     // ---- impostazioni: lingua (PR #30; la riga si era persa unendo la PR alla 1.4.0, R20261128-125521-S3) ----
     {L"Coming soon", L"Próximamente", L"Bientôt", L"Demnächst", L"Em breve", L"قريبًا", L"Yakında", L"Wkrótce"},
+    // ---- widget Discord ----
+    {L"Dock widget with your latest mentions and direct messages", L"Widget en el dock con tus últimas menciones y mensajes directos", L"Widget du dock avec vos dernières mentions et messages privés", L"Dock-Widget mit deinen letzten Erwähnungen und Direktnachrichten", L"Widget no dock com suas últimas menções e mensagens diretas", L"أداة في الشريط تعرض آخر الإشارات والرسائل المباشرة", L"Son bahsetmeler ve direkt mesajlar için dock widget'ı", L"Widżet w docku z ostatnimi wzmiankami i wiadomościami prywatnymi"},
+    {L"Show recent messages", L"Mostrar mensajes recientes", L"Afficher les messages récents", L"Letzte Nachrichten anzeigen", L"Mostrar mensagens recentes", L"عرض الرسائل الأخيرة", L"Son mesajları göster", L"Pokaż ostatnie wiadomości"},
+    {L"Clear list", L"Vaciar la lista", L"Vider la liste", L"Liste leeren", L"Limpar a lista", L"إفراغ القائمة", L"Listeyi temizle", L"Wyczyść listę"},
+    {L"Open Discord", L"Abrir Discord", L"Ouvrir Discord", L"Discord öffnen", L"Abrir o Discord", L"فتح Discord", L"Discord'u aç", L"Otwórz Discord"},
+    {L"%d new", L"%d sin leer", L"%d à lire", L"%d neu", L"%d não lidas", L"%d جديدة", L"%d yeni", L"Nowe: %d"},
+    {L"%ls · %d unread", L"%ls · %d sin leer", L"%ls · %d non lus", L"%ls · %d ungelesen", L"%ls · %d não lidas", L"%ls · %d غير مقروءة", L"%ls · %d okunmamış", L"%ls · nieprzeczytane: %d"},
+    {L"Can't read notifications", L"No se pueden leer las notificaciones", L"Notifications illisibles", L"Benachrichtigungen nicht lesbar", L"Não é possível ler as notificações", L"تتعذر قراءة الإشعارات", L"Bildirimler okunamıyor", L"Nie można odczytać powiadomień"},
+    {L"No recent messages", L"No hay mensajes recientes", L"Aucun message récent", L"Keine neuen Nachrichten", L"Nenhuma mensagem recente", L"لا توجد رسائل حديثة", L"Yeni mesaj yok", L"Brak ostatnich wiadomości"},
+    {L"Discord notifications appear here", L"Aquí aparecen las notificaciones de Discord", L"Les notifications Discord apparaissent ici", L"Hier erscheinen Discord-Benachrichtigungen", L"As notificações do Discord aparecem aqui", L"تظهر إشعارات Discord هنا", L"Discord bildirimleri burada görünür", L"Tutaj pojawiają się powiadomienia Discorda"},
     // ---- aggiornamenti ----
     {L"Open the page", L"Abrir la página", L"Ouvrir la page", L"Seite öffnen", L"Abrir a página", L"فتح الصفحة", L"Sayfayı aç", L"Otwórz stronę"},
     {L"Close", L"Cerrar", L"Fermer", L"Schließen", L"Fechar", L"إغلاق", L"Kapat", L"Zamknij"},
