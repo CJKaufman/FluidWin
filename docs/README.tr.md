@@ -17,7 +17,7 @@ FluidWin; uygulamaları başlatma, pencereleri yönetme ve Windows 11'i kullanma
 
 Taşınabilir · Yönetici izni gerekmez · Windows sistem dosyalarını değiştirmez
 
-[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.1'deki yenilikler](#161deki-yenilikler)
+[Nasıl denenir?](#nasıl-denenir) · [Nasıl kapatılır?](#nasıl-kapatılır) · [1.6.3'teki yenilikler](#163teki-yenilikler)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Dock'a küçülen ve oradan geri çıkan bir pencere">
@@ -92,13 +92,15 @@ Masaüstünde ve Dosya Gezgini'nde sağ tık menüsü her şeyi tek bir yerde to
 
 Bir pencereyi büyütmek için ekranın üst kenarına, ekranın yarısını kaplaması için sol veya sağ kenara, dörtte birini kaplaması için köşeye sürükleyin. Cam önizleme pencerenin nereye gideceğini gösterir; pencere kayarak yerine oturur. Klavyeden **Win+Sol** ve **Win+Sağ** aynı işi yapar. Düzen seçmek için fareyi büyütme düğmesinin üzerinde bekletin veya **Win+Z** tuşlarına basın: iki yarım, üçte iki ve üçte bir, üç sütun veya dört çeyrek. Büyütülmüş pencereyi yerinden almak için başlık çubuğundan sürükleyin ya da eski boyutuna döndürmek için başlık çubuğuna çift tıklayın. FluidWin'in pencere yerleştirmesi, yalnızca uygulama açıkken Windows'unkinin yerini alır; ayarlardaki **Animasyonlar** bölümünden Windows'unkine dönebilirsiniz. Yönetici olarak başlatılan uygulamaların pencerelerini FluidWin yerleştiremez.
 
+Sürüklerken aynı düzenler arasından seçmek için üst kenarda kısa bir an bekleyin. Bir pencereyi yerleştirdikten sonra boş alan diğer pencerelerinizi gösterir: Alanı doldurmak için birine tıklayın veya boş bırakmak için **Esc** tuşuna basın.
+
 ### Özel imleçler
 
 Bir imleç paketini (DeviantArt'takiler gibi bir `.zip`, `.rar` veya `.7z`) ayarların **İmleç** bölümüne sürükleyip bırakın. FluidWin hangi imlecin nerede kullanılacağını belirler ve açık olduğu sürece onları kullanır. FluidWin'i kapattığınızda Windows imleçleriniz geri gelir. Windows ayarlarının özel imleçleri uygulamadığı Windows derlemelerinde de çalışır.
 
 ### Ayarlar
 
-Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Sekiz dilden birini, köşelerin şeklini, dock camının görünümünü ve FluidWin'in kendi duvar kâğıtlarından birini de seçebilirsiniz.
+Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Dokuz dilden birini, köşelerin şeklini, dock camının görünümünü ve FluidWin'in kendi duvar kâğıtlarından birini de seçebilirsiniz.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="Ayarlar penceresi">
@@ -106,15 +108,16 @@ Basit bölümlere ayrılan ayarlardan her özelliği açıp kapatabilirsiniz. Se
 
 ...ve çok daha fazlası.
 
-## 1.6.1'deki yenilikler
+## 1.6.3'teki yenilikler
 
-Farklı yenileme hızlarına sahip iki ekran kullananlar ve düşük güçlü dizüstü bilgisayarlar için düzeltmeler.
+Pencere yerleştirme artık tüm ekranı doldurmanıza yardımcı oluyor (#79).
 
-- **İki ekranda daha akıcı:** Animasyonlar, dock ve arama dalgası artık bulundukları ekranın yenileme hızını izliyor. 165 Hz bir dizüstünün yanındaki 75 Hz bir monitör artık takılmıyor. Bir ekrandan diğer ekrandaki dock'a küçültülen pencere, o an geçtiği ekranın temposunu koruyor.
-- **Küçük ekranlarda Capsules ve Island menüleri:** Ölçeği yüksek dizüstülerde sağ tık menüleri Droplet görünümüne geri dönüyordu. Artık seçtiğiniz stili koruyor ve yalnızca genişletilmiş menü sığmazsa tek parçaya dönüşüyor.
-- **Daha çevik menüler:** Cam bir menü açılırken fare artık bir saniyeye kadar geride kalmıyor.
-- **Daha hafif cam pencereler:** Arama, denetim merkezi ve ayarlar artık her yeniden çizimde ekranı beklemiyor.
-- **Yeni yüklenen uygulamalar**, FluidWin'i yeniden başlatmadan aramada ve uygulama listesinde görünüyor.
+- **Kalan alanı doldur:** Bir pencereyi yerleştirdikten sonra boş alan diğer pencerelerinizi gösterir. Birine tıkladığınızda oraya yerleşir, ardından sıradaki boş alana geçilir. Bunu ayarlardaki **Animasyonlar** bölümünden kapatabilirsiniz.
+- **Sürüklerken düzenler:** Yarım, üçte bir veya çeyrek seçmek için ekranın üst kenarında kısa bir an bekleyin. Artık iki ekran arasındaki kenar da çalışıyor.
+- **Simge durumuna küçültülmüş pencerelerin önizlemeleri**, pencere FluidWin animasyonuyla küçültüldüyse son görüntüsünü gösterir.
+- **Düzeltmeler:** Üst kenara hızlı sürükleme artık her zaman çalışıyor, sürüklerken **Esc** yerleştirmeyi iptal ediyor ve bir pencereyi sol üst köşeye yerleştirdikten sonra genel görünüm artık açılmıyor.
+
+> NVIDIA kartla animasyonlar 60 fps ile sınırlı görünüyorsa NVIDIA Denetim Masası'nda **3D ayarlarını yönet** altındaki **Maksimum kare hızı** ayarını kontrol edin.
 
 ## Klavye kısayolları
 
@@ -174,7 +177,7 @@ Kaynak kodu açık; herkes FluidWin'in nasıl çalıştığını inceleyebilir v
 ## Bilmekte fayda var
 
 - Bu hâlâ bir **erken sürüm**. Kendi bilgisayarımda dikkatle test ettim, ama dünyadaki her bilgisayarda değil. Bir şey çalışmazsa [Sorunlar](https://github.com/clooudfn/FluidWin/issues) bölümünde bana bildirin. Ayarlarda **Genel** > **Tanılama** > **Kopyala** ile kişisel veri içermeyen kısa bir rapor alıp bildiriminize yapıştırabilirsiniz.
-- Arayüz **İtalyanca, İngilizce, İspanyolca, Fransızca, Almanca, Portekizce (Brezilya), Arapça ve Türkçe** dillerinde kullanılabilir; dili ayarlardan değiştirebilirsiniz. İtalyanca ve İngilizce dışındaki çeviriler yeni. Kulağa tuhaf gelen bir şey varsa bana bildirin.
+- Arayüz **İtalyanca, İngilizce, İspanyolca, Fransızca, Almanca, Portekizce (Brezilya), Arapça, Türkçe ve Lehçe** dillerinde kullanılabilir; dili ayarlardan değiştirebilirsiniz. İtalyanca ve İngilizce dışındaki çeviriler yeni. Kulağa tuhaf gelen bir şey varsa bana bildirin.
 - Yönetici izni istemez, Windows dosyalarına dokunmaz ve başka uygulamalara kod enjekte etmez.
 - Yalnızca hava durumu ve şehir araması ([Open-Meteo](https://open-meteo.com)), haberler (ANSA, BBC News, The Guardian veya Al Jazeera'nın herkese açık akışları) ve açılışta GitHub'da yeni sürüm olup olmadığını denetlemek için internete bağlanır. Kişisel veri gönderilmez.
 

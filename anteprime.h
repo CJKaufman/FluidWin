@@ -6,7 +6,8 @@
 // scheda: quella finestra davanti. Le schede non prendono il fuoco (l'app in uso resta attiva). Quando aprirle e
 // chiuderle lo decide il dock (dock.h, controllaAnteprime).
 // Ogni scheda e' una finestra di vetro sua (acrilico, angoli e ombra di Windows); le finestre si creano la prima volta
-// e poi si riusano. Le finestre ridotte a icona non hanno una miniatura (DWM non la disegna): al suo posto la scritta.
+// e poi si riusano. Le finestre ridotte a icona non hanno una miniatura (DWM non la disegna): al suo posto l'ultima foto
+// del genio (fotoRidotta, vetrina.h; issue #79) o, senza, la scritta.
 #pragma once
 #include "vetro.h"
 #include "testi.h"
@@ -73,15 +74,15 @@ public:
             wchar_t t[256] = L""; GetWindowTextW(h, t, 256);   // (testo interno: per le finestre di un altro processo nessun messaggio)
             s.titolo = t;
             s.ridotta = IsIconic(h) != FALSE;
+            s.leggiFoto(dpi);
             if (!s.ridotta && FAILED(DwmRegisterThumbnail(s.v.fin, h, &s.th))) s.th = nullptr;
             // proporzioni: quelle della finestra (normale, se e' ridotta)
             RECT r{};
             if (s.ridotta) { WINDOWPLACEMENT wp{sizeof(wp)}; if (GetWindowPlacement(h, &wp)) r = wp.rcNormalPosition; }
             else GetWindowRect(h, &r);
-            const float fw = (float)std::max(1L, r.right - r.left), fh = (float)std::max(1L, r.bottom - r.top);
-            // (un poco rientrata nella scheda, con lo stesso margine attorno: prima la toccava ai lati, richiesta dell'utente)
-            const float sc = std::min((LARGO - 2 * RIENTRO) * dpi / fw, (ALTO - 2 * RIENTRO) * dpi / fh);
-            s.mw = fw * sc; s.mh = fh * sc;
+            // (con la foto, le sue: una finestra ridotta da ingrandita ha un'altra forma)
+            if (s.pw > 0 && s.ph > 0) s.misura((float)s.pw, (float)s.ph, dpi);
+            else s.misura((float)std::max(1L, r.right - r.left), (float)std::max(1L, r.bottom - r.top), dpi);
             s.dentro = false; s.sopraX = false; s.su = 0;
             s.xPronta = false;   // (posizione da prendere subito, senza scivolare)
             n++;
@@ -138,6 +139,9 @@ public:
                 // dello stato preso all'apertura (R20261121-001416-S16)
                 Scheda& s = *schede[i];
                 s.ridotta = !s.ridotta;
+                s.leggiFoto(dpi);
+                if (s.pw > 0 && s.ph > 0) s.misura((float)s.pw, (float)s.ph, dpi);
+                else if (RECT r{}; !s.ridotta && GetWindowRect(h, &r) && !IsRectEmpty(&r)) s.misura((float)(r.right - r.left), (float)(r.bottom - r.top), dpi);
                 if (s.ridotta) s.togliMiniatura();
                 else if (FAILED(DwmRegisterThumbnail(s.v.fin, h, &s.th))) s.th = nullptr;
                 cambiate = true;
@@ -214,6 +218,17 @@ private:
         bool xPronta = false;   // x non ancora presa: prima era x < 0, ma sugli schermi a sinistra le x sono negative (R20261121-001416-S17)
         // contenuto disegnato alla misura finale e rimpicciolito nella finestra di adesso (sc, tx, ty), con opacita' op
         float sc = 1, tx = 0, ty = 0, op = 1;
+        std::vector<UINT> px; int pw = 0, ph = 0;   // ultima foto, solo da ridotta
+        // la finestra dentro la scheda, un poco rientrata con lo stesso margine attorno (prima la toccava ai lati,
+        // richiesta dell'utente)
+        void misura(float fw, float fh, float d) {
+            const float sc = std::min((LARGO - 2 * RIENTRO) * d / fw, (ALTO - 2 * RIENTRO) * d / fh);
+            mw = fw * sc; mh = fh * sc;
+        }
+        void leggiFoto(float d) {
+            px.clear(); pw = ph = 0;
+            if (ridotta && fotoRidotta() && !fotoRidotta()(h, (int)std::lround(LARGO * d), px, pw, ph)) { px.clear(); pw = ph = 0; }
+        }
         void togliMiniatura() { if (th) DwmUnregisterThumbnail(th); th = nullptr; }
         void nascondi() { if (v.fin) ShowWindow(v.fin, SW_HIDE); dentro = false; sopraX = false; piena = false; }
     };
@@ -353,10 +368,18 @@ private:
             if (!s.th) {
                 const float mx = (LARGO / 2 + PAD) * d, my = (PAD + TESTA + ALTO / 2) * d;
                 const D2D1_RECT_F m = {mx - s.mw / 2, my - s.mh / 2, mx + s.mw / 2, my + s.mh / 2};
+                // (la bitmap si fa a ogni disegno: e' piccola, e cosi' non sopravvive a un render target perso)
+                ID2D1Bitmap* foto = nullptr;
+                if (s.pw > 0 && s.ph > 0)
+                    s.v.rt->CreateBitmap(D2D1::SizeU((UINT32)s.pw, (UINT32)s.ph), s.px.data(), (UINT32)s.pw * 4,
+                                         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &foto);
+                if (foto) { s.v.rt->DrawBitmap(foto, m); foto->Release(); }
+                else {
                 s.v.pen->SetColor(s.v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f) : D2D1::ColorF(0, 0, 0, 0.05f));
                 s.v.rt->FillRoundedRectangle({m, 8 * d, 8 * d}, s.v.pen);
                 s.v.testo(s.ridotta ? testi::t(L"Ridotta a icona", L"Minimized") : testi::t(L"Anteprima non disponibile", L"No preview"),
                           fTitolo, {m.left + 10 * d, m.top, m.right - 10 * d, m.bottom}, s.v.inchiostro(0.6f));
+                }
             }
             s.v.rt->PopLayer();
             s.v.rt->SetTransform(D2D1::Matrix3x2F::Identity());

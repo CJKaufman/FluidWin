@@ -17,7 +17,7 @@ FluidWin è un'app gratuita e open source che si sovrappone al desktop di Window
 
 Portatile · Nessun diritto di amministratore · Nessuna modifica ai file di sistema di Windows
 
-[Come provarlo](#come-provarlo) · [Come chiuderlo](#come-chiuderlo) · [Novità della 1.6.1](#novità-della-161)
+[Come provarlo](#come-provarlo) · [Come chiuderlo](#come-chiuderlo) · [Novità della 1.6.3](#novità-della-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Una finestra si minimizza nel dock e poi ne riemerge">
@@ -92,13 +92,15 @@ Sul desktop e in Esplora file, il menu del tasto destro riunisce tutto in un pos
 
 Trascina una finestra sul bordo superiore per ingrandirla, sul bordo sinistro o destro per occupare metà schermo, o in un angolo per occuparne un quarto. Un'anteprima di vetro mostra dove andrà e la finestra scivola al suo posto. Da tastiera puoi fare lo stesso con **Win+Freccia sinistra** e **Win+Freccia destra**. Tieni il puntatore sul pulsante di ingrandimento (o premi **Win+Z**) per scegliere una disposizione: due metà, due terzi e un terzo, tre colonne o quattro riquadri. Trascina una finestra ingrandita dalla barra del titolo per staccarla o fai doppio clic sulla barra per ripristinarla. L'affiancamento di FluidWin sostituisce quello di Windows solo mentre FluidWin è aperto; puoi tornare a quello di Windows nelle impostazioni, alla voce **Animazioni**. FluidWin non può affiancare le app avviate come amministratore.
 
+Mentre trascini, fermati un attimo sul bordo superiore per scegliere fra le stesse disposizioni. Dopo aver affiancato una finestra, lo spazio libero mostra le altre: clicca quella che vuoi per riempirlo, o premi **Esc** per lasciarlo vuoto.
+
 ### Cursori personalizzati
 
 Trascina un pacchetto di cursori (un file `.zip`, `.rar` o `.7z`, come quelli su DeviantArt) nella sezione **Cursore** delle impostazioni: FluidWin riconosce dove va ogni cursore e lo usa finché rimane aperto. Quando esci, tornano i cursori di Windows. Funziona anche sulle versioni di Windows in cui le impostazioni di sistema non applicano i cursori personalizzati.
 
 ### Impostazioni
 
-Puoi attivare o disattivare ogni funzione dalle impostazioni, suddivise in semplici sezioni. Puoi anche scegliere la lingua (ce ne sono otto), la forma degli angoli, l'aspetto del vetro del dock e uno degli sfondi di FluidWin.
+Puoi attivare o disattivare ogni funzione dalle impostazioni, suddivise in semplici sezioni. Puoi anche scegliere la lingua (ce ne sono nove), la forma degli angoli, l'aspetto del vetro del dock e uno degli sfondi di FluidWin.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="La finestra delle impostazioni">
@@ -106,15 +108,16 @@ Puoi attivare o disattivare ogni funzione dalle impostazioni, suddivise in sempl
 
 …e molto altro.
 
-## Novità della 1.6.1
+## Novità della 1.6.3
 
-Correzioni per chi usa due schermi con frequenze diverse e per i portatili poco potenti.
+L'affiancamento ora ti aiuta a riempire tutto lo schermo (#79).
 
-- **Due schermi, più fluidi**: animazioni, dock e onda della ricerca seguono la frequenza dello schermo su cui si trovano, così un monitor a 75 Hz accanto a un portatile a 165 Hz non va più a scatti. Una finestra che si riduce da uno schermo verso il dock sull'altro tiene il ritmo dello schermo che sta attraversando.
-- **Menu Capsules e Island sugli schermi piccoli**: sui portatili con la scala alta i menu del tasto destro ricadevano nell'aspetto Droplet. Ora mantengono lo stile che hai scelto e diventano un pezzo unico solo se il menu allungato non ci sta.
-- **Menu più reattivi**: il mouse non resta più indietro fino a un secondo mentre si apre un menu di vetro.
-- **Finestre di vetro più leggere**: ricerca, centro di controllo e impostazioni non aspettano più lo schermo a ogni ridisegno.
-- **App appena installate**: compaiono nella ricerca e nell'elenco delle app senza riavviare FluidWin.
+- **Riempi lo spazio rimasto:** dopo aver affiancato una finestra, lo spazio libero mostra le altre. Cliccane una e va al suo posto, poi si passa allo spazio successivo. Si può spegnere nelle impostazioni, alla voce **Animazioni**.
+- **Disposizioni mentre trascini:** fermati un attimo sul bordo superiore dello schermo per scegliere metà, terzi o quarti. Ora funziona anche il bordo fra due schermi.
+- **Le anteprime delle finestre ridotte a icona** mostrano l'ultima immagine della finestra, se è stata ridotta con l'animazione di FluidWin.
+- **Correzioni:** trascinando in fretta sul bordo superiore l'affiancamento funziona sempre, **Esc** lo annulla mentre trascini e la panoramica non si apre più dopo aver affiancato una finestra nell'angolo in alto a sinistra.
+
+> Se con una scheda NVIDIA le animazioni sembrano ferme a 60 fps, controlla **Frequenza fotogrammi massima** nel Pannello di controllo NVIDIA, in **Gestisci impostazioni 3D**.
 
 ## Scorciatoie da tastiera
 
@@ -174,7 +177,7 @@ Il codice sorgente è pubblico: chiunque può vedere come funziona FluidWin e gi
 ## Da sapere
 
 - È ancora una **versione iniziale**. L'ho provata a fondo sul mio PC, ma non su tutti i PC del mondo. Se qualcosa non funziona, scrivimi nelle [Issues](https://github.com/clooudfn/FluidWin/issues). In **Impostazioni > Generale > Diagnostica > Copia** trovi un breve report, senza dati personali, da incollare lì.
-- L'interfaccia è in **italiano, inglese, spagnolo, francese, tedesco, portoghese brasiliano, arabo e turco**. Puoi cambiare lingua dalle impostazioni. Le traduzioni diverse da italiano e inglese sono recenti: se qualcosa ti suona strano, segnalamelo.
+- L'interfaccia è in **italiano, inglese, spagnolo, francese, tedesco, portoghese brasiliano, arabo, turco e polacco**. Puoi cambiare lingua dalle impostazioni. Le traduzioni diverse da italiano e inglese sono recenti: se qualcosa ti suona strano, segnalamelo.
 - FluidWin non chiede diritti di amministratore, non tocca i file di Windows e non inietta codice in altre app.
 - Si connette a Internet solo per il meteo e la ricerca delle città ([Open-Meteo](https://open-meteo.com)), le notizie (i feed pubblici di ANSA, BBC News, The Guardian o Al Jazeera) e, all'avvio, per chiedere a GitHub se c'è una nuova versione. Non invia dati personali.
 

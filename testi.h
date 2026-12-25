@@ -22,7 +22,7 @@
 
 namespace testi {
 
-enum Lingua { ITALIANO = 0, INGLESE = 1, SPAGNOLO = 2, FRANCESE = 3, TEDESCO = 4, PORTOGHESE = 5, ARABO = 6, TURCO = 7, N_LINGUE = 8 };
+enum Lingua { ITALIANO = 0, INGLESE = 1, SPAGNOLO = 2, FRANCESE = 3, TEDESCO = 4, PORTOGHESE = 5, ARABO = 6, TURCO = 7, POLACCO = 8, N_LINGUE = 9 };
 
 // atomica: la leggono anche i thread di lavoro (aggiornamenti, widget) mentre l'interfaccia la cambia (S12)
 inline std::atomic<int>& lingua() { static std::atomic<int> l{ITALIANO}; return l; }
@@ -33,7 +33,7 @@ inline bool rtl() { return attuale() == ARABO; }
 
 // nome di ogni lingua nella lingua stessa (scelta nelle impostazioni)
 inline const wchar_t* nome(int l) {
-    static const wchar_t* n[N_LINGUE] = {L"Italiano", L"English", L"Español", L"Français", L"Deutsch", L"Português", L"العربية", L"Türkçe"};
+    static const wchar_t* n[N_LINGUE] = {L"Italiano", L"English", L"Español", L"Français", L"Deutsch", L"Português", L"العربية", L"Türkçe", L"Polski"};
     return l >= 0 && l < N_LINGUE ? n[l] : n[INGLESE];
 }
 
@@ -85,7 +85,7 @@ inline const wchar_t* t(const wchar_t* it, const wchar_t* en) {
 // nome della lingua per date e orari (GetDateFormatEx). Arabo d'Egitto: calendario gregoriano (quello saudita e'
 // l'egiriano, e le date non corrisponderebbero al resto di Windows)
 inline const wchar_t* locale() {
-    static const wchar_t* n[N_LINGUE] = {L"it-IT", L"en-US", L"es-ES", L"fr-FR", L"de-DE", L"pt-BR", L"ar-EG", L"tr-TR"};
+    static const wchar_t* n[N_LINGUE] = {L"it-IT", L"en-US", L"es-ES", L"fr-FR", L"de-DE", L"pt-BR", L"ar-EG", L"tr-TR", L"pl-PL"};
     return n[attuale()];
 }
 
@@ -109,7 +109,7 @@ inline std::wstring ora(int h, int m) {
 
 // codice di due lettere (ricerca delle citta' del meteo)
 inline const wchar_t* codice() {
-    static const wchar_t* n[N_LINGUE] = {L"it", L"en", L"es", L"fr", L"de", L"pt", L"ar", L"tr"};
+    static const wchar_t* n[N_LINGUE] = {L"it", L"en", L"es", L"fr", L"de", L"pt", L"ar", L"tr", L"pl"};
     return n[attuale()];
 }
 // separatore dei decimali nei risultati dei calcoli
@@ -125,6 +125,7 @@ inline int predefinita() {
         case LANG_PORTUGUESE: return PORTOGHESE;
         case LANG_ARABIC: return ARABO;
         case LANG_TURKISH: return TURCO;
+        case LANG_POLISH: return POLACCO;
         default: return INGLESE;
     }
 }

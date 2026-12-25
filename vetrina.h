@@ -4,7 +4,8 @@
 // Una sola finestra a pixel trasparenti (liquido.h) per tutte le carte: il ventaglio le ruota, e le miniature di DWM
 // non si ruotano ne' si tagliano agli angoli. Al posto della miniatura dal vivo c'e' quindi una foto della finestra
 // (PrintWindow con limite di tempo, stampa.h) fatta in un thread del pool quando le anteprime si aprono; finche' non
-// arriva, al suo posto un riquadro tenue. Le finestre ridotte a icona non hanno foto: la scritta, come nello stile 0.
+// arriva, al suo posto un riquadro tenue. Le finestre ridotte a icona non si possono fotografare: si mostra l'ultima
+// foto, quella che il genio tiene per il ripristino (fotoRidotta); senza, la scritta, come nello stile 0.
 //  - piedistallo: un unico vetro sopra l'icona (la goccia che saliva prima del vetro e' stata tolta: troppo
 //    piccola); le miniature si ingrandiscono con la lente come le icone del dock, il titolo sotto, la x passando sopra
 //  - ventaglio: carte di vetro impilate e aperte a ventaglio; col mouse sopra si distendono in fila con una molla
@@ -79,6 +80,12 @@ inline DWORD WINAPI faiFoto(LPVOID p) {
     lasciaFoto(f);
     return 0;
 }
+
+// Ultima foto di una finestra ridotta a icona, larga o alta circa 'lato' px (BGRA opaco): la mette fluidwin.cpp, che tiene
+// quelle del genio. false: non c'e' (ridotta prima di FluidWin, senza genio, o app che non si lascia fotografare).
+// Prima le finestre ridotte avevano solo la scritta "Ridotta a icona" (issue #79)
+using FotoRidotta = std::function<bool(HWND, int lato, std::vector<UINT>& px, int& w, int& h)>;
+inline FotoRidotta& fotoRidotta() { static FotoRidotta f; return f; }
 
 class Vetrina {
 public:
@@ -167,7 +174,7 @@ public:
         lv.mettiSfondo(tela.rt, &sf);
         // foto delle finestre (non ridotte), in sottofondo
         for (Carta& c : carte) {
-            if (c.ridotta) continue;
+            if (c.ridotta) { mettiUltimaFoto(c); continue; }
             Foto* f = new Foto; f->h = c.h; f->lato = (int)std::ceil(std::max(cw, 290 * d) * 1.1f);
             if (pool::lancia(faiFoto, f, THREAD_PRIORITY_BELOW_NORMAL, true)) c.lavoro = f;
             else { delete f; c.fallita = true; }
@@ -202,9 +209,10 @@ public:
             if (!IsWindow(c.h) || !IsWindowVisible(c.h)) { liberaCarta(c); carte.erase(carte.begin() + i); cambiate = true; continue; }
             if ((IsIconic(c.h) != FALSE) != c.ridotta) {
                 c.ridotta = !c.ridotta;
-                // ridotta: via la foto di prima (e quella in arrivo), al suo posto la scritta come nelle schede
-                if (c.ridotta) { liberaCarta(c); c.fallita = false; }
-                if (!c.ridotta && !c.foto && !c.lavoro) {
+                // ridotta: via la foto di prima (e quella in arrivo), al suo posto l'ultima del genio o la scritta
+                if (c.ridotta) { liberaCarta(c); c.fallita = false; mettiUltimaFoto(c); }
+                else {   // (ripristinata: una foto nuova; quella di prima, dell'ultima riduzione, se ne va)
+                    liberaCarta(c);
                     Foto* f = new Foto; f->h = c.h; f->lato = (int)std::ceil(std::max(CW, 290.0f) * dpi * 1.1f);
                     if (pool::lancia(faiFoto, f, THREAD_PRIORITY_BELOW_NORMAL, true)) { c.lavoro = f; c.fallita = false; } else delete f;
                 }
@@ -491,6 +499,13 @@ private:
         if (c.foto) c.foto->Release();
         lasciaFoto(c.lavoro);
         c.pFoto = nullptr; c.foto = nullptr; c.lavoro = nullptr;
+    }
+    // foto di una ridotta: gia' pronta, passa dalla stessa strada di quelle dei thread (passo)
+    void mettiUltimaFoto(Carta& c) {
+        if (!fotoRidotta()) return;
+        Foto* f = new Foto; f->h = c.h; f->rif = 1; f->fatto = 1;
+        if (fotoRidotta()(c.h, (int)std::ceil(std::max(CW, 290.0f) * dpi * 1.1f), f->px, f->w, f->hh)) c.lavoro = f;
+        else delete f;
     }
     void togliCarte() { for (Carta& c : carte) liberaCarta(c); carte.clear(); }
 public:

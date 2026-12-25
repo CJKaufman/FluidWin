@@ -17,7 +17,7 @@ FluidWin es una capa de escritorio gratuita y de código abierto que cambia la f
 
 Portable · Sin permisos de administrador · Sin cambios en los archivos del sistema de Windows
 
-[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.1](#novedades-de-la-versión-161)
+[Cómo probarlo](#cómo-probarlo) · [Cómo cerrarlo](#cómo-cerrarlo) · [Novedades de la versión 1.6.3](#novedades-de-la-versión-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Una ventana se minimiza en el dock y vuelve a salir de él">
@@ -92,13 +92,15 @@ En el escritorio y en el Explorador de archivos, el menú del botón derecho re�
 
 Arrastra una ventana al borde superior de la pantalla para maximizarla, al borde izquierdo o derecho para que ocupe la mitad, o a una esquina para que ocupe un cuarto. Una vista previa de cristal te muestra dónde quedará y la ventana se desliza hasta su sitio. **Win+Flecha izquierda** y **Win+Flecha derecha** hacen lo mismo desde el teclado. Deja el puntero sobre el botón de maximizar (o pulsa **Win+Z**) para elegir una distribución: dos mitades, dos tercios y un tercio, tres columnas o cuatro cuadrantes. Arrastra una ventana maximizada por la barra de título para sacarla de su sitio, o haz doble clic en la barra de título para restaurarla. El acoplamiento de FluidWin solo sustituye al de Windows mientras FluidWin está abierto (puedes volver al original en **Animaciones**, dentro de los ajustes). FluidWin no puede acoplar las ventanas de las aplicaciones que se ejecutan como administrador.
 
+Mientras arrastras, detente un momento en el borde superior para elegir entre las mismas distribuciones. Después de acoplar una ventana, el espacio libre muestra las demás: haz clic en una para llenarlo o pulsa **Esc** para dejarlo vacío.
+
 ### Cursores personalizados
 
 Suelta un paquete de cursores (un `.zip`, `.rar` o `.7z`, como los que encuentras en DeviantArt) en la sección **Cursor** de los ajustes. FluidWin identifica qué cursor corresponde a cada función y los aplica mientras está abierto. Al cerrarlo, vuelven los cursores de Windows. También funciona en versiones de Windows en las que los ajustes del sistema no aplican los cursores personalizados.
 
 ### Ajustes
 
-Puedes activar o desactivar cada función desde los ajustes, organizados en secciones sencillas. También puedes elegir entre ocho idiomas, cambiar la forma de las esquinas y el aspecto del cristal del dock, y elegir uno de los fondos de pantalla de FluidWin.
+Puedes activar o desactivar cada función desde los ajustes, organizados en secciones sencillas. También puedes elegir entre nueve idiomas, cambiar la forma de las esquinas y el aspecto del cristal del dock, y elegir uno de los fondos de pantalla de FluidWin.
 
 <p align="center">
   <img src="gif/impostazioni.gif" width="560" alt="La ventana de ajustes">
@@ -106,15 +108,16 @@ Puedes activar o desactivar cada función desde los ajustes, organizados en secc
 
 …y mucho más.
 
-## Novedades de la versión 1.6.1
+## Novedades de la versión 1.6.3
 
-Correcciones para dos pantallas con frecuencias distintas y para portátiles poco potentes.
+El acoplamiento ahora te ayuda a llenar toda la pantalla (#79).
 
-- **Dos pantallas, más fluidas:** las animaciones, el dock y la onda de la búsqueda siguen ahora la frecuencia de la pantalla en la que están, así que un monitor de 75 Hz junto a un portátil de 165 Hz ya no va a tirones. Una ventana que se minimiza desde una pantalla hacia el dock de la otra mantiene el ritmo de la pantalla que está cruzando.
-- **Menús Capsules e Island en pantallas pequeñas:** en portátiles con una escala alta, los menús del botón derecho volvían al aspecto Droplet. Ahora mantienen el estilo que elegiste y solo se unen en una sola pieza si el menú ampliado no cabe.
-- **Menús más ágiles:** el ratón ya no se retrasa hasta un segundo mientras se abre un menú de cristal.
-- **Ventanas de cristal más ligeras:** la búsqueda, el centro de control y los ajustes ya no esperan a la pantalla en cada redibujado.
-- **Apps recién instaladas:** aparecen en la búsqueda y en la lista de apps sin reiniciar FluidWin.
+- **Llenar el espacio restante:** después de acoplar una ventana, el espacio libre muestra las demás. Haz clic en una y ocupará su sitio; luego le toca al siguiente espacio. Puedes desactivarlo en **Animaciones**, dentro de los ajustes.
+- **Distribuciones al arrastrar:** detente un momento en el borde superior de la pantalla para elegir mitades, tercios o cuartos. Ahora también funciona el borde entre dos pantallas.
+- **Las vistas previas de las ventanas minimizadas** muestran la última imagen de la ventana, si se minimizó con la animación de FluidWin.
+- **Correcciones:** los arrastres rápidos al borde superior acoplan siempre, **Esc** cancela el acoplamiento mientras arrastras y la vista general ya no se abre después de acoplar una ventana en la esquina superior izquierda.
+
+> Si con una tarjeta NVIDIA las animaciones parecen limitadas a 60 fps, revisa **Velocidad máxima de fotogramas** en el Panel de control de NVIDIA, en **Administrar la configuración 3D**.
 
 ## Atajos de teclado
 
@@ -174,7 +177,7 @@ El código fuente es público: cualquiera puede ver cómo funciona FluidWin y ju
 ## Conviene saber
 
 - Todavía es una **versión temprana**. La he probado con cuidado en mi PC, pero no en todos los PC del mundo. Si algo no funciona, cuéntamelo en [Issues](https://github.com/clooudfn/FluidWin/issues). Desde **Ajustes**, **General**, **Diagnóstico**, **Copiar**, puedes obtener un informe breve (sin datos personales) para pegarlo allí.
-- La interfaz está disponible en **italiano, inglés, español, francés, alemán, portugués, árabe y turco** (puedes cambiar de idioma en los ajustes). Las traducciones a otros idiomas aparte del italiano y el inglés son recientes: si algo te suena raro, dímelo.
+- La interfaz está disponible en **italiano, inglés, español, francés, alemán, portugués, árabe, turco y polaco** (puedes cambiar de idioma en los ajustes). Las traducciones a otros idiomas aparte del italiano y el inglés son recientes: si algo te suena raro, dímelo.
 - No pide permisos de administrador, no modifica archivos de Windows ni inyecta código en otras aplicaciones.
 - Solo se conecta a Internet para consultar el tiempo y buscar ciudades ([Open-Meteo](https://open-meteo.com)), obtener noticias (de las fuentes públicas de ANSA, BBC News, The Guardian o Al Jazeera) y, al arrancar, preguntar a GitHub si hay una versión nueva. No se envían datos personales.
 

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <vector>
 #include "vetro.h"
 
 namespace affianca {
@@ -106,8 +107,11 @@ inline Zona zonaDi(const RECT& v, HMONITOR m) {
 inline bool oltre(POINT p) { return MonitorFromPoint(p, MONITOR_DEFAULTTONULL) != nullptr; }
 
 // casella sotto il mouse mentre si trascina: bordo in alto -> pieno (negli angoli in alto: quarti), bordi laterali ->
-// meta' (vicino agli angoli: quarti). Solo bordi veri dello schermo, non quelli in comune con un altro
-inline Zona zonaDalPunto(POINT p, HMONITOR& m) {
+// meta' (vicino agli angoli: quarti). Su un bordo laterale in comune con un altro schermo il mouse non si ferma: li' vale
+// una fascia di 8 punti e 'comune' e' vero, e chi chiama accetta la casella solo se il mouse ci resta un attimo (prima
+// quei bordi erano esclusi, e con due schermi affiancati meta' delle caselle non c'era: issue #79)
+inline Zona zonaDalPunto(POINT p, HMONITOR& m, bool& comune) {
+    comune = false;
     m = MonitorFromPoint(p, MONITOR_DEFAULTTONULL);
     MONITORINFO mi{}; mi.cbSize = sizeof(mi);
     if (!m || !GetMonitorInfoW(m, &mi)) return NESSUNA;
@@ -122,9 +126,20 @@ inline Zona zonaDalPunto(POINT p, HMONITOR& m) {
         if (p.x >= s.right - angolo) return ALTO_DX;
         return PIENO;
     }
-    if (sx) return p.y < s.top + angolo ? ALTO_SX : p.y >= s.bottom - angolo ? BASSO_SX : SINISTRA;
-    if (dx) return p.y < s.top + angolo ? ALTO_DX : p.y >= s.bottom - angolo ? BASSO_DX : DESTRA;
+    const LONG fascia = (LONG)std::lround(8 * d);
+    const bool sxC = !sx && p.x < s.left + fascia && oltre({s.left - 1, p.y}), dxC = !dx && p.x >= s.right - fascia && oltre({s.right, p.y});
+    comune = sxC || dxC;
+    if (sx || sxC) return p.y < s.top + angolo ? ALTO_SX : p.y >= s.bottom - angolo ? BASSO_SX : SINISTRA;
+    if (dx || dxC) return p.y < s.top + angolo ? ALTO_DX : p.y >= s.bottom - angolo ? BASSO_DX : DESTRA;
     return NESSUNA;
+}
+
+// le caselle che restano libere dopo aver messo una finestra in z (per proporre le altre finestre, proposte.h)
+inline std::vector<RECT> restoDi(Zona z, HMONITOR m) {
+    std::vector<RECT> r;
+    if (z == SINISTRA || z == DESTRA) r.push_back(rettZona(m, z == SINISTRA ? DESTRA : SINISTRA));
+    else if (z >= ALTO_SX && z <= BASSO_DX) for (Zona q : {ALTO_SX, ALTO_DX, BASSO_SX, BASSO_DX}) if (q != z) r.push_back(rettZona(m, q));
+    return r;
 }
 
 // ---- anteprima: vetro che mostra dove andra' la finestra (molla verso la casella, sfuma uscendo) ----
@@ -134,6 +149,7 @@ public:
     void verso(const RECT& r, POINT da, HWND sotto) {
         if (!fin.fin && !crea()) return;
         if (!acceso) {   // nasce piccola attorno al mouse
+            disegnata = false;
             x = da.x - 20; y = da.y - 20; w = 40; h = 40; vx = vy = vw = vh = 0; k = 0;
             fin.aggiornaTema();
         }
@@ -145,8 +161,24 @@ public:
     // Battito acceso e spento da qui: ripartendo da fermo il tempo del fotogramma prima e' "adesso". Prima tPrec restava
     // all'ultima animazione (anche minuti prima) e il primo passo saltava sempre di 34 ms (revisione profonda G-05)
     void avvia() { if (!inMoto) { tPrec = vetro::secondi(); inMoto = true; } vetro::battito(fin.fin, 1); }
-    void ferma() { inMoto = false; vetro::fermaBattito(fin.fin, 1); }
+    void ferma() { scriviTempi(); inMoto = false; vetro::fermaBattito(fin.fin, 1); }
     bool inMoto = false;
+    void (*registro)(const char*) = nullptr;   // (--log) a ogni animazione finita, quanto aspetta ogni chiamata
+
+    // Un disegno a vuoto all'avvio (trasparente, poi nascosta): il primo disegno di Direct2D costava 46-50 ms, sul thread
+    // principale, la prima volta che compariva la casella
+    void prepara() {
+        if (fin.fin || !crea()) return;
+        const double t0 = vetro::secondi();
+        const RECT a = vetro::areaPrimaria();
+        fw = std::max(8L, (a.right - a.left) / 2); fh = std::max(8L, a.bottom - a.top);
+        fin.alfa(0);
+        fin.posizionaScalata(a.left, a.top, fw, fh, fw, fh, HWND_TOPMOST, SWP_SHOWWINDOW);
+        disegna();
+        ShowWindow(fin.fin, SW_HIDE);
+        fin.sgonfia();   // (la superficie torna alla misura giusta quando serve)
+        if (registro) { char b[80]; snprintf(b, sizeof(b), "anteprima: preparata in %.1f ms", (vetro::secondi() - t0) * 1000); registro(b); }
+    }
 
     bool messaggio(HWND, UINT m, WPARAM w, LPARAM, LRESULT& r) {
         r = 0;
@@ -160,6 +192,20 @@ private:
     bool acceso = false, uscendo = false;
     RECT obj{};
     double x = 0, y = 0, w = 0, h = 0, vx = 0, vy = 0, vw = 0, vh = 0, k = 0, tPrec = 0;
+    struct Tempo { double somma = 0, max = 0; void conta(double s) { somma += s; max = std::max(max, s); } };
+    Tempo tSposta, tDisegna, tAlfa; int passi = 0;
+    bool disegnata = false;
+    void scriviTempi() {
+        if (registro && passi) {
+            char b[300];
+            snprintf(b, sizeof(b), "anteprima: %d passi, superficie %dx%d; sposta medio %.1f max %.1f ms, disegna medio %.1f max %.1f ms, opacita' medio %.1f max %.1f ms",
+                     passi, fin.W, fin.H, tSposta.somma / passi * 1000, tSposta.max * 1000, tDisegna.somma / passi * 1000, tDisegna.max * 1000,
+                     tAlfa.somma / passi * 1000, tAlfa.max * 1000);
+            registro(b);
+        }
+        passi = 0; tSposta = tDisegna = tAlfa = {};
+    }
+    int fw = 1, fh = 1;   // misura della finestra adesso (la superficie ha quella finale)
     HWND sottoDi = nullptr;
 
     bool crea() {
@@ -179,7 +225,7 @@ private:
         if (!acceso) { ferma(); return; }   // (battito arrivato dopo la chiusura: vedi Riquadro::passo)
         const double t = vetro::secondi(), dt = std::clamp(t - tPrec, 0.001, 0.034); tPrec = t;
         bool ancora = false;
-        if (uscendo) {   // si stringe verso il centro e sfuma
+        if (uscendo) {   // sfuma
             k = std::max(0.0, k - dt / 0.16);
             if (k <= 0) { subito(); return; }
             ancora = true;
@@ -188,24 +234,40 @@ private:
             ancora |= molla(x, vx, (double)obj.left, dt); ancora |= molla(y, vy, (double)obj.top, dt);
             ancora |= molla(w, vw, (double)(obj.right - obj.left), dt); ancora |= molla(h, vh, (double)(obj.bottom - obj.top), dt);
         }
-        // margine interno di 8 punti (come i layout di Windows 11), e uscendo si rimpicciolisce del 6%
-        const double m = 8 * fin.dpi, s = uscendo ? (0.94 + 0.06 * k) : 1.0;
-        const double cx = x + w / 2, cy = y + h / 2, ww = std::max(8.0, (w - 2 * m) * s), hh = std::max(8.0, (h - 2 * m) * s);
+        // margine interno di 8 punti (come i layout di Windows 11)
+        const double m = 8 * fin.dpi;
+        const double cx = x + w / 2, cy = y + h / 2, ww = std::max(8.0, w - 2 * m), hh = std::max(8.0, h - 2 * m);
         // sotto la finestra trascinata (e sotto la gelatina, che sta nell'overlay di FluidWin)
-        fin.posiziona((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), (int)std::lround(ww), (int)std::lround(hh),
+        // superficie della misura finale, fissa per tutta l'animazione: prima si rifaceva a ogni passo, sul thread
+        // principale, mentre la gelatina si muoveva (PC con due schede: 60 messaggi lenti, in media 21 ms, fino a 59)
+        const int W0 = fin.W, H0 = fin.H;
+        fw = (int)std::lround(ww); fh = (int)std::lround(hh);
+        const double t1 = vetro::secondi();
+        fin.posizionaScalata((int)std::lround(cx - ww / 2), (int)std::lround(cy - hh / 2), fw, fh,
+                      (int)std::lround(std::max(8.0, obj.right - obj.left - 2 * m)), (int)std::lround(std::max(8.0, obj.bottom - obj.top - 2 * m)),
                       sottoDi && IsWindow(sottoDi) ? sottoDi : HWND_TOPMOST, SWP_SHOWWINDOW);
+        const double t2 = vetro::secondi();
         fin.alfa(k);
-        disegna();
+        const double t3 = vetro::secondi();
+        // si disegna solo con la superficie nuova e da ferma: in movimento DWM stira quella che c'e' gia'. Il disegno era
+        // la parte piu' cara del passo (sulla Vega 11 7 ms, un fotogramma intero a 144 Hz: gelatina a 95-122)
+        if (!disegnata || fin.W != W0 || fin.H != H0 || (!ancora && !uscendo)) { disegna(); disegnata = true; }
+        const double t4 = vetro::secondi();
+        passi++; tSposta.conta(t2 - t1); tAlfa.conta(t3 - t2); tDisegna.conta(t4 - t3);
         if (!ancora) ferma();
     }
     void disegna() {
         if (!fin.inizia(0.6f)) return;
+        // si disegna in pixel della finestra: la scala compensa lo stiramento della superficie (vedi passo), cosi' bordo
+        // e angoli restano della misura giusta
+        const float w = (float)std::max(1, fw), h = (float)std::max(1, fh);
+        fin.rt->SetTransform(D2D1::Matrix3x2F::Scale(fin.W / w, fin.H / h));
         // un velo azzurro e un bordo chiaro sopra il vetro
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(0.35f, 0.6f, 1.0f, 0.16f) : D2D1::ColorF(0.1f, 0.45f, 1.0f, 0.12f));
-        fin.rt->FillRectangle({0, 0, (float)fin.W, (float)fin.H}, fin.pen);
+        fin.rt->FillRectangle({0, 0, w, h}, fin.pen);
         fin.pen->SetColor(fin.scuro ? D2D1::ColorF(1, 1, 1, 0.35f) : D2D1::ColorF(1, 1, 1, 0.7f));
         const float r = fin.raggio();
-        fin.rt->DrawRoundedRectangle({{1, 1, (float)fin.W - 1, (float)fin.H - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
+        fin.rt->DrawRoundedRectangle({{1, 1, w - 1, h - 1}, r, r}, fin.pen, 1.5f * fin.dpi);
         fin.finisci();
     }
 };
@@ -235,13 +297,14 @@ inline RECT rettMillesimi(HMONITOR m, const RECT& p) {
 // Si chiude scegliendo, con il mouse fuori dal riquadro e dal tasto per un attimo, con un clic altrove o con Esc
 class Riquadro {
 public:
-    std::function<void(HWND, const RECT&, HMONITOR)> scelto;   // finestra, casella (rettangolo visibile), schermo
+    // finestra, casella (rettangolo visibile), schermo, altre caselle della stessa disposizione
+    std::function<void(HWND, const RECT&, HMONITOR, const std::vector<RECT>&)> scelto;
 
     // per la finestra h, appeso sotto il punto 'ancora' (centro in basso del tasto); 'tasto': zona in cui il mouse
     // puo' restare senza che si chiuda (il tasto ingrandisci). daTastiera: Win+Z (si chiude solo con Esc o un clic)
     void mostra(HWND h, POINT ancora, const RECT& tasto, bool daTastiera) {
         if (!fin.fin && !crea()) return;
-        finestra = h; zonaTasto = tasto; tastiera = daTastiera;
+        finestra = h; zonaTasto = tasto; tastiera = daTastiera; trascina = false;
         mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         fin.aggiornaTema();
         fin.dpi = vetro::dpiMonitor(MonitorFromPoint(ancora, MONITOR_DEFAULTTONEAREST));
@@ -266,6 +329,32 @@ public:
     bool aperta() const { return aperto; }
     HWND di() const { return finestra; }
 
+    // Trascinando una finestra (issue #79: cosi' si arriva anche ai terzi, come in Windows 11): il mouse resta un attimo
+    // sul bordo in alto e il riquadro esce li' sotto; la casella si sceglie passandoci sopra e lasciando la finestra. Il
+    // mouse e' catturato dalla finestra trascinata, qui non arriva niente: lo guida chi segue il trascinamento
+    void mostraTrascinando(HWND h, POINT p, HMONITOR m) {
+        MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(m, &mi)) return;
+        mostra(h, POINT{p.x, mi.rcMonitor.top + (LONG)std::lround(44 * vetro::dpiMonitor(m))}, RECT{}, false);
+        if (!aperto) return;
+        mon = m; trascina = true;   // (la casella e' sullo schermo del mouse, non su quello della finestra)
+    }
+    bool trascinando() const { return aperto && !uscendo && trascina; }
+    // il mouse e' sul riquadro o nella striscia che lo separa dal bordo in alto: il riquadro resta
+    bool vicino(POINT p) const {
+        const LONG g = (LONG)std::lround(28 * fin.dpi);
+        return MonitorFromPoint(p, MONITOR_DEFAULTTONULL) == mon && p.x >= x0 - g && p.x < x0 + w + g && p.y < y0 + hh + g;
+    }
+    // la casella sotto il mouse (si accende); false se non ce n'e' una. resto: le altre della stessa disposizione
+    bool sceltaTrascinando(POINT p, RECT& z, std::vector<RECT>& resto) {
+        int dd = -1, cc = -1; casellaIn((float)(p.x - x0), (float)(p.y - y0), dd, cc);
+        sopraD = dd; sopraC = cc;
+        if (dd < 0) return false;
+        int quante = 0; const Disposizione* ds = disposizioni(quante);
+        z = rettMillesimi(mon, ds[dd].p[cc]); resto = altre(dd, cc);
+        return true;
+    }
+
     bool messaggio(HWND, UINT m, WPARAM wp, LPARAM l, LRESULT& r) {
         r = 0;
         switch (m) {
@@ -283,7 +372,7 @@ public:
                     int quante = 0; const Disposizione* ds = disposizioni(quante);
                     const RECT z = rettMillesimi(mon, ds[dd].p[cc]);
                     chiudi();
-                    if (scelto && IsWindow(finestra)) scelto(finestra, z, mon);
+                    if (scelto && IsWindow(finestra)) scelto(finestra, z, mon, altre(dd, cc));
                 }
                 return true;
             }
@@ -297,7 +386,7 @@ private:
     vetro::Finestra fin;
     HWND finestra = nullptr; HMONITOR mon = nullptr;
     RECT zonaTasto{};
-    bool tastiera = false, aperto = false, uscendo = false;
+    bool tastiera = false, aperto = false, uscendo = false, trascina = false;
     int w = 0, hh = 0, x0 = 0, y0 = 0, sopraD = -1, sopraC = -1;
     double k = 0, t0 = 0, tOut = 0, tPrec = 0, tFuori = 0;
     double luce[16] = {};   // per casella (disposizione*4 + casella): quanto e' accesa, 0..1
@@ -305,6 +394,12 @@ private:
     bool crea() {
         if (!fin.crea(L"FluidWin.Layout", vetro::procedura<Riquadro>, this, false)) return false;
         return true;
+    }
+    std::vector<RECT> altre(int dd, int cc) const {
+        int quante = 0; const Disposizione* ds = disposizioni(quante);
+        std::vector<RECT> r;
+        for (int c = 0; c < ds[dd].n; c++) if (c != cc) r.push_back(rettMillesimi(mon, ds[dd].p[c]));
+        return r;
     }
     D2D1_RECT_F carta(int i) const {
         const float d = fin.dpi, x = (MARGINE + i * (CARTA_L + SPAZIO)) * d, y = MARGINE * d;
@@ -346,7 +441,8 @@ private:
             if (std::fabs(l - obj) > 0.01) { l += (obj - l) * std::min(1.0, dt * 18); ancora = true; } else l = obj;
         }
         // chiusura da sola: il mouse fuori dal riquadro e dal tasto per 0,35 s (non con Win+Z), o un clic altrove
-        if (!uscendo) {
+        if (!uscendo && trascina) { if (!IsWindow(finestra)) chiudi(); ancora = true; }   // (lo chiude chi segue il trascinamento)
+        else if (!uscendo) {
             POINT p; GetCursorPos(&p);
             RECT rr; GetWindowRect(fin.fin, &rr); InflateRect(&rr, 6, 6);
             const bool dentro = PtInRect(&rr, p) || PtInRect(&zonaTasto, p);

@@ -17,7 +17,7 @@ FluidWin est une surcouche de bureau gratuite et open source qui repense la faç
 
 Portable · Aucun droit administrateur requis · Aucune modification des fichiers système de Windows
 
-[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.1](#nouveautés-de-la-version-161)
+[Comment l’essayer](#comment-lessayer) · [Comment le quitter](#comment-le-quitter) · [Nouveautés de la version 1.6.3](#nouveautés-de-la-version-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Une fenêtre se réduit dans le dock, puis en ressort">
@@ -122,6 +122,10 @@ cette barre pour lui redonner sa taille précédente. L’ancrage de FluidWin ne
 FluidWin est ouvert. Vous pouvez revenir à l’ancrage de Windows dans les paramètres, sous **Animations**. FluidWin
 ne peut pas ancrer les applications lancées en tant qu’administrateur.
 
+Pendant le glisser, arrêtez-vous un instant sur le bord supérieur pour choisir parmi les mêmes dispositions. Après
+l’ancrage d’une fenêtre, l’espace libre affiche les autres : cliquez sur l’une d’elles pour le remplir, ou appuyez
+sur **Échap** pour le laisser vide.
+
 ### Curseurs personnalisés
 
 Déposez un pack de curseurs (un fichier `.zip`, `.rar` ou `.7z`, comme ceux que l’on trouve sur DeviantArt) dans
@@ -132,7 +136,7 @@ les paramètres n’appliquent pas les curseurs personnalisés.
 ### Paramètres
 
 Vous pouvez activer ou désactiver chaque fonction depuis les paramètres, organisés en sections simples. Vous pouvez
-aussi choisir la langue (parmi huit), la forme des coins, l’apparence du verre du dock et l’un des fonds d’écran
+aussi choisir la langue (parmi neuf), la forme des coins, l’apparence du verre du dock et l’un des fonds d’écran
 de FluidWin.
 
 <p align="center">
@@ -141,15 +145,23 @@ de FluidWin.
 
 … et bien d’autres choses.
 
-## Nouveautés de la version 1.6.1
+## Nouveautés de la version 1.6.3
 
-Des correctifs pour deux écrans à des fréquences différentes et pour les portables peu puissants.
+L’ancrage vous aide maintenant à remplir tout l’écran (#79).
 
-- **Deux écrans, plus fluides** : les animations, le dock et l’onde de la recherche suivent maintenant la fréquence de l’écran où ils se trouvent, si bien qu’un moniteur à 75 Hz à côté d’un portable à 165 Hz ne saccade plus. Une fenêtre réduite d’un écran vers le dock de l’autre garde le rythme de l’écran qu’elle traverse.
-- **Menus Capsules et Île sur les petits écrans** : sur les portables avec une mise à l’échelle élevée, les menus contextuels retombaient sur l’aspect Goutte. Ils gardent désormais le style choisi et ne se fondent en une seule pièce que si le menu déplié ne tient pas.
-- **Menus plus réactifs** : la souris ne prend plus jusqu’à une seconde de retard pendant l’ouverture d’un menu en verre.
-- **Fenêtres en verre plus légères** : la recherche, le centre de contrôle et les paramètres n’attendent plus l’écran à chaque nouveau dessin.
-- **Applications tout juste installées** : elles apparaissent dans la recherche et dans la liste des applications sans redémarrer FluidWin.
+- **Remplir l’espace restant :** après l’ancrage d’une fenêtre, l’espace libre affiche les autres. Cliquez sur l’une
+  d’elles et elle prend sa place, puis c’est au tour de l’espace suivant. Vous pouvez désactiver cette option dans
+  les paramètres, sous **Animations**.
+- **Dispositions pendant le glisser :** arrêtez-vous un instant sur le bord supérieur de l’écran pour choisir des
+  moitiés, des tiers ou des quarts. Le bord entre deux écrans fonctionne maintenant aussi.
+- **Les aperçus des fenêtres réduites** montrent la dernière image de la fenêtre, si elle a été réduite avec
+  l’animation de FluidWin.
+- **Corrections :** un glisser rapide vers le bord supérieur ancre toujours la fenêtre, **Échap** annule l’ancrage
+  pendant le glisser et la vue d’ensemble ne s’ouvre plus après l’ancrage d’une fenêtre dans le coin supérieur
+  gauche.
+
+> Si les animations semblent limitées à 60 fps avec une carte NVIDIA, vérifiez **Fréquence d’images maximale** dans le
+> Panneau de configuration NVIDIA, sous **Gérer les paramètres 3D**.
 
 ## Raccourcis clavier
 
@@ -228,7 +240,7 @@ Le code source est public : tout le monde peut examiner le fonctionnement de Flu
 - C’est encore une **version de jeunesse**. Je l’ai testée soigneusement sur mon PC, mais pas sur tous les PC du monde.
   Si quelque chose ne fonctionne pas, signalez-le dans les [Issues](https://github.com/clooudfn/FluidWin/issues). Dans les paramètres,
   **Général > Diagnostic > Copier** vous donne un court rapport, sans données personnelles, à coller dans votre signalement.
-- L’interface est disponible en **italien, anglais, espagnol, français, allemand, portugais, arabe et turc** ; vous
+- L’interface est disponible en **italien, anglais, espagnol, français, allemand, portugais, arabe, turc et polonais** ; vous
   pouvez changer de langue dans les paramètres. Les traductions autres que l’italien et l’anglais sont récentes :
   si une formulation vous paraît étrange, dites-le-moi.
 - FluidWin ne demande pas de droits administrateur, ne touche pas aux fichiers de Windows et n’injecte pas de code

@@ -17,7 +17,7 @@ FluidWin ist eine kostenlose Open-Source-Erweiterung für den Desktop. Sie gesta
 
 Portabel · Keine Administratorrechte nötig · Keine Änderungen an Windows-Systemdateien
 
-[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.1](#neu-in-161)
+[So probierst du FluidWin aus](#so-probierst-du-fluidwin-aus) · [So beendest du FluidWin](#so-beendest-du-fluidwin) · [Neu in 1.6.3](#neu-in-163)
 
 <p align="center">
   <img src="gif/genio.gif" width="560" alt="Ein Fenster minimiert sich ins Dock und kommt wieder daraus hervor">
@@ -122,6 +122,10 @@ um die frühere Größe wiederherzustellen. Die Fensteranordnung von FluidWin er
 läuft. Unter **Animationen** in den Einstellungen kannst du wieder zur Windows-Funktion wechseln. Als Administrator
 gestartete Apps lassen sich mit FluidWin nicht auf diese Weise anordnen.
 
+Halte beim Ziehen kurz am oberen Rand an, um aus denselben Layouts zu wählen. Nach dem Anordnen eines Fensters zeigt
+der freie Platz deine anderen Fenster: Klicke auf eines, um ihn zu füllen, oder drücke **Esc**, um ihn leer zu
+lassen.
+
 ### Eigene Mauszeiger
 
 Ziehe ein Mauszeiger-Paket (eine `.zip`, `.rar` oder `.7z`, etwa von DeviantArt) in den Bereich **Mauszeiger**
@@ -132,7 +136,7 @@ Mauszeiger nicht übernehmen.
 ### Einstellungen
 
 Jede Funktion lässt sich in den übersichtlich gegliederten Einstellungen ein- oder ausschalten. Du kannst außerdem
-zwischen acht Sprachen wählen, die Form der Ecken und die Glasoptik des Docks einstellen und eines der eigenen
+zwischen neun Sprachen wählen, die Form der Ecken und die Glasoptik des Docks einstellen und eines der eigenen
 FluidWin-Hintergrundbilder auswählen.
 
 <p align="center">
@@ -141,15 +145,23 @@ FluidWin-Hintergrundbilder auswählen.
 
 … und vieles mehr.
 
-## Neu in 1.6.1
+## Neu in 1.6.3
 
-Fehlerbehebungen für zwei Bildschirme mit unterschiedlicher Bildwiederholrate und für leistungsschwache Laptops.
+Die Fensteranordnung hilft dir jetzt, den ganzen Bildschirm zu füllen (#79).
 
-- **Zwei Bildschirme, flüssiger:** Animationen, das Dock und die Welle der Suche folgen jetzt der Bildwiederholrate des Bildschirms, auf dem sie gerade sind. Ein 75-Hz-Monitor neben einem 165-Hz-Laptop ruckelt nicht mehr. Ein Fenster, das von einem Bildschirm ins Dock auf dem anderen minimiert wird, hält den Takt des Bildschirms, den es gerade durchquert.
-- **Capsules- und Island-Menüs auf kleinen Bildschirmen:** Auf Laptops mit hoher Skalierung fielen die Kontextmenüs auf das Droplet-Aussehen zurück. Jetzt behalten sie den Stil, den du gewählt hast, und werden nur dann zu einem Stück, wenn das ausgeklappte Menü nicht passt.
-- **Flinkere Menüs:** Die Maus hängt nicht mehr bis zu einer Sekunde hinterher, während sich ein Glasmenü öffnet.
-- **Leichtere Glasfenster:** Suche, Kontrollzentrum und Einstellungen warten nicht mehr bei jedem Neuzeichnen auf den Bildschirm.
-- **Neu installierte Apps** erscheinen in der Suche und in der App-Liste, ohne dass du FluidWin neu starten musst.
+- **Restlichen Platz füllen:** Nach dem Anordnen eines Fensters zeigt der freie Platz deine anderen Fenster. Klicke
+  auf eines, und es nimmt den Platz ein; danach ist der nächste freie Platz an der Reihe. Unter **Animationen** in
+  den Einstellungen kannst du das ausschalten.
+- **Layouts beim Ziehen:** Halte kurz am oberen Bildschirmrand an, um Hälften, Drittel oder Viertel zu wählen. Auch
+  der Rand zwischen zwei Bildschirmen funktioniert jetzt.
+- **Vorschauen minimierter Fenster** zeigen das letzte Bild des Fensters, wenn es mit der Animation von FluidWin
+  minimiert wurde.
+- **Korrekturen:** Schnelles Ziehen an den oberen Rand funktioniert jetzt zuverlässig, **Esc** bricht das Anordnen
+  beim Ziehen ab, und die Übersicht öffnet sich nicht mehr, nachdem du ein Fenster in der linken oberen Ecke
+  angeordnet hast.
+
+> Wenn die Animationen mit einer NVIDIA-Karte auf 60 fps begrenzt wirken, prüfe **Max. Bildfrequenz** in der
+> NVIDIA-Systemsteuerung unter **3D-Einstellungen verwalten**.
 
 ## Tastenkürzel
 
@@ -227,8 +239,8 @@ Der Quellcode ist öffentlich. Alle können nachsehen, wie FluidWin funktioniert
 - Dies ist noch eine **frühe Version**. Ich habe sie gründlich auf meinem PC getestet, aber nicht auf jedem PC der Welt.
   Wenn etwas nicht funktioniert, melde es unter [Issues](https://github.com/clooudfn/FluidWin/issues). In den Einstellungen unter **Allgemein**,
   **Diagnose**, **Kopieren** bekommst du einen kurzen Bericht ohne personenbezogene Daten, den du dort einfügen kannst.
-- Die Oberfläche gibt es auf **Italienisch, Englisch, Spanisch, Französisch, Deutsch, Portugiesisch, Arabisch und
-  Türkisch**. Die Sprache kannst du in den Einstellungen wechseln. Außer Italienisch und Englisch sind die
+- Die Oberfläche gibt es auf **Italienisch, Englisch, Spanisch, Französisch, Deutsch, Portugiesisch, Arabisch,
+  Türkisch und Polnisch**. Die Sprache kannst du in den Einstellungen wechseln. Außer Italienisch und Englisch sind die
   Übersetzungen noch neu. Wenn sich etwas merkwürdig liest, sag mir Bescheid.
 - FluidWin verlangt keine Administratorrechte, fasst keine Windows-Dateien an und schleust keinen Code in andere Apps ein.
 - FluidWin geht nur für das Wetter und die Stadtsuche ([Open-Meteo](https://open-meteo.com)), für Nachrichten über die
